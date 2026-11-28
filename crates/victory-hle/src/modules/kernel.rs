@@ -454,7 +454,7 @@ unsafe extern "system" {
     fn GetActiveProcessorCount(group: u16) -> u32;
 }
 
-/// The console's hardware threads, which the title's masks number.
+/// The console's hardware threads, which the title's fixed masks number.
 const CONSOLE_THREADS: u32 = 14;
 
 /// How the title's processor masks are given to the host
@@ -484,7 +484,9 @@ fn title_mask(asked: usize, n: u32, how: Affinity) -> usize {
         Affinity::Title => asked,
         Affinity::All => all,
         Affinity::Spread => {
-            if asked == 0 {
+            // Masks the host can give are the title's own reading of the
+            // host (0xfff, 0xff on twelve processors): as asked.
+            if asked & !all == 0 {
                 return asked;
             }
             let (n, c) = (u64::from(n), u64::from(CONSOLE_THREADS));
@@ -554,11 +556,12 @@ mod affinity_tests {
     fn console_masks_spread_over_twelve_processors() {
         let s = |m| title_mask(m, 12, Affinity::Spread);
         assert_eq!(s(0x3fff), 0xfff);
-        assert_eq!(s(0x3f), 0x1f);
+        assert_eq!(s(0xfff), 0xfff);
+        assert_eq!(s(0x3f), 0x3f);
         assert_eq!(s(0x3f00), 0xfc0);
         assert_eq!(s(0x2000), 0x800);
         assert_eq!(s(0x1f00), 0x7c0);
-        assert_eq!(s(0xff), 0x7f);
+        assert_eq!(s(0xff), 0xff);
         assert_eq!(s(0), 0);
         assert_eq!(title_mask(0x3f, 12, Affinity::All), 0xfff);
         assert_eq!(title_mask(0x3f00, 12, Affinity::Title), 0x3f00);
