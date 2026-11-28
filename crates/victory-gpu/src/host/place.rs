@@ -257,6 +257,15 @@ impl HostList {
         // SAFETY (both): an open list; live buffers (the list holds the
         // copies and its scratch memory), ranges inside them.
         unsafe { wait_for_all(host, &self.list) };
+        let (common, source, dest) = (D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        // The host copies the list's commands and our lists behind it in
+        // the same call see in the common state, as before the copy: the
+        // copy promotes them out of it, and they would decay back only at
+        // the end of the call. The destination left in `COPY_DEST` made the
+        // compare behind the lists (`Host::card_before`) bind a copy in the
+        // card's memory as a root shader resource in that state (debug layer
+        // 538), with no barrier that makes the copy's bytes seen there.
+        let mut done = vec![transition(&to.buffer, dest, common)];
         match (&own, &scratch) {
             (Some(from), _) => {
                 from.refresh(self, src as u64, len as u64);
@@ -265,14 +274,19 @@ impl HostList {
                     let Some(between) = self.between(host, len as u64) else {
                         return false;
                     };
+                    // (One buffer, both ways: from the read state the first
+                    // copy promoted it to, only a transition reaches
+                    // `COPY_DEST`.)
                     unsafe {
                         self.list.CopyBufferRegion(&between, 0, &from.buffer, offset, len as u64);
-                        self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                        self.list.ResourceBarrier(&[transition(&between, dest, source), transition(&to.buffer, source, dest)]);
                         wait_for_all(host, &self.list);
                         self.list.CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
                     }
                 } else {
                     unsafe { self.list.CopyBufferRegion(&to.buffer, at, &from.buffer, offset, len as u64) };
+                    // Shaders write the source: back from the read state too.
+                    done.push(transition(&from.buffer, source, common));
                 }
                 STATS[2].fetch_add(1, Ordering::Relaxed);
             }
@@ -281,7 +295,10 @@ impl HostList {
             },
             (None, None) => return false,
         }
-        unsafe { wait_for_all(host, &self.list) };
+        unsafe {
+            self.list.ResourceBarrier(&done);
+            wait_for_all(host, &self.list);
+        }
         STATS[0].fetch_add(1, Ordering::Relaxed);
         STATS[1].fetch_add(len as u64, Ordering::Relaxed);
         to.gpu_writes(self, dst as u64, len as u64);
@@ -314,7 +331,13 @@ impl HostList {
         unsafe {
             wait_for_all(host, &self.list);
             self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
-            self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            // The host copy back to the common state its promotion took it
+            // out of: shaders write it, and a promoted read state is only
+            // left by a transition (or the end of the call).
+            self.list.ResourceBarrier(&[
+                transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                transition(&from.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON),
+            ]);
             wait_for_all(host, &self.list);
         }
         Some(between)
