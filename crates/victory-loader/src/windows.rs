@@ -84,6 +84,10 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         // SAFETY: just mapped, and no title code has run.
         unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
     }
+    // Byte patches of the title's code, if given (`VICTORY_PATCH`).
+    if !loaded.info.is_dll() {
+        crate::patch::apply(loaded.base());
+    }
     // The title's own state by image offsets, if asked (`VICTORY_PEEK`).
     #[cfg(feature = "diagnostics")]
     if !loaded.info.is_dll() {

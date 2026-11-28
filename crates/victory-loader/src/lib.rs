@@ -42,6 +42,8 @@ pub mod resolve;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod stacks;
 #[cfg(windows)]
+mod patch;
+#[cfg(windows)]
 mod threads;
 #[cfg(windows)]
 mod thunks;
