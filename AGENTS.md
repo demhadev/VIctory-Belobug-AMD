@@ -137,6 +137,17 @@ If the GPU is then not lost:
   `DESCRIPTORS_VOLATILE` if their shaders never read t0;
 - see whether 1419 comes from restoring a title root signature after the ambient pass.
 
+**Merged after scan30** (branches made by Codex, merged into this branch):
+- `codex/sampler-heap`: every draw and dispatch binds both a view heap and a
+  sampler heap, using one-slot fallback heaps where the title set none (for 1419).
+- `codex/ambient-srv`: the ambient pass's t0 table is `DESCRIPTORS_VOLATILE`
+  (for 646).
+- `codex/mixer-fix`: the mixer patch is built in, on by default
+  (`VICTORY_MIXER_FIX=0` turns it off); `VICTORY_PATCH` is no longer needed for it.
+
+`b687ed1` adds bisection selectors: `VICTORY_SKIP_FROM_FRAME`,
+`VICTORY_SKIP_STAGES` and `VICTORY_SKIP_HASH_BITS` (see `pipeline.rs`, `SkipBy`).
+
 Other open items:
 
 - The COPY_DEST state bug (step 1 above). Card-side "title buffer … on the card" buffers are bound as root SRVs in the same ExecuteCommandLists batch that copied into them (debug layer id 538). See `shadow.rs` ~5372 and `host/card_steps.rs`.
