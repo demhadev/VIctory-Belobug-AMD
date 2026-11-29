@@ -177,6 +177,21 @@ Next candidates, in order:
    on top of `-Safe`.
 3. Look at the converted-image 10 s stall seen in scan34 run A (rare).
 
+**State after scan35.** Two Series S `-Safe` runs with only
+`VICTORY_CARD_STEPS=0` added reached the opening cutscene and were still rendering
+at 180.16 s (11 fps, 91.3 ms) and 180.19 s (14 fps, 69.9 ms) from launcher
+invocation. The first then logged the same device loss (exit `0x887A0005`,
+reason `0x887A0007`) at 183.32 s during the shutdown interval. The timing of the
+close request relative to the loss is unknown. The second had no removal in its
+log before the harness stopped it. Both runs kept ChatGPT open with permission,
+had WhatsApp closed, and used WARN logging. The integrated GPU was disabled as
+in scan34. Local report: `D:\VIctory\reports\scan35\REPORT.md`.
+
+Disabling card steps is a candidate. The pair reached the three-minute test
+window, and one still logged removal. The remaining single-switch pairs and
+a matching `-Safe` control can help distinguish a more stable configuration
+from another shift in loss timing.
+
 Other open items:
 
 - The COPY_DEST state bug (step 1 above). Card-side "title buffer … on the card" buffers are bound as root SRVs in the same ExecuteCommandLists batch that copied into them (debug layer id 538). See `shadow.rs` ~5372 and `host/card_steps.rs`.
