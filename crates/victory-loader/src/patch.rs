@@ -164,12 +164,12 @@ mod tests {
             file_size: 0,
             characteristics: 0x6000_0000,
         };
-        assert!(mixer_site_is_code(&[section.clone()]));
+        assert!(mixer_site_is_code(std::slice::from_ref(&section)));
         section.virtual_size -= 1;
-        assert!(!mixer_site_is_code(&[section.clone()]));
+        assert!(!mixer_site_is_code(std::slice::from_ref(&section)));
         section.virtual_size += 1;
         section.characteristics = 0x2000_0000;
-        assert!(!mixer_site_is_code(&[section.clone()]));
+        assert!(!mixer_site_is_code(std::slice::from_ref(&section)));
         section.characteristics = 0x4000_0000;
         assert!(!mixer_site_is_code(&[section]));
         assert!(!mixer_site_is_code(&[]));
