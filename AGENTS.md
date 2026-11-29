@@ -192,7 +192,7 @@ window, and one still logged removal. The remaining single-switch pairs and
 a matching `-Safe` control can help distinguish a more stable configuration
 from another shift in loss timing.
 
-**State after scan43 (latest).** The rest of the `-Safe` sweep used the same
+**State after scan43.** The rest of the `-Safe` sweep used the same
 Series S diagnostics binary and WARN logging, in serial pairs. Both matched
 `-Safe` controls and six more one-switch pairs logged exit `0x887A0005` with
 reason `0x887A0007` before the harness requested closure. Times from actual
@@ -228,6 +228,20 @@ it uses the `-Safe` defaults with `VICTORY_RELAY=0`. Its defaults for
 An explicit `-More` value overrides the preset. The explicit `-Safe` switch
 keeps its previous defaults so it can reproduce the controls. The run log
 shows the chosen ordinary-launch preset at INFO level.
+
+**State after scan44 (latest).** Two plain Series S `play.ps1` launches with
+`VICTORY_KEYS=8:Enter` and INFO logging selected the RX 6800 XT and the
+`desktop-rdna2` preset without `-Safe` or an override to a GPU pass. No DXGI
+removal appeared in either log. At 180.19 and 180.24 s, the runs were rendering
+at about 5 fps (188.6 and 189.3 ms per frame). At 210.34 and 210.31 s, they
+were still rendering (373.7 and 743.8 ms per frame), with changing foreground
+images. Both needed a forced stop after the harness requested closure. The
+opening cutscene was confirmed in both. Gameplay by the endpoint was
+unverified. Local report: `D:\VIctory\reports\scan44\REPORT.md`.
+
+The preset passed the two repeat checks. The exact failing GPU operation
+remains unknown. Next compare title / all / spread affinity on the warm
+cache and inspect the placement census alongside process memory.
 
 Other open items:
 
