@@ -98,7 +98,12 @@ from 41 ms to 260 ms and 1,175 ms (634, then 4,032 draws) just before the loss.
 Root cause to fix: shaders read buffer data that hasn't reached the card yet,
 so loops get garbage counts and run until the GPU times out.
 
-1. **Top priority, a code fix.** The COPY_DEST bug (debug layer id 538): card-side
+1. **Done in `host/place.rs`.** The title's buffer copies are done in place
+   (`VICTORY_COPIES_IN_PLACE`), which left the destination in COPY_DEST for the
+   rest of the submission. A COPY_DEST→COMMON barrier now follows each placed
+   copy (`VICTORY_PLACED_COMMON=0` turns it off). Still to confirm with a
+   debug-layer run that id 538 is gone. If it isn't, the notes below say where else to look.
+   **Earlier notes:** The COPY_DEST bug (debug layer id 538): card-side
    copies "title buffer … on the card" are bound as root SRVs in the same
    ExecuteCommandLists batch that copied into them, with no barrier. That is
    exactly "data not there yet". See `shadow.rs` around line 5372 (`card_for`, the
