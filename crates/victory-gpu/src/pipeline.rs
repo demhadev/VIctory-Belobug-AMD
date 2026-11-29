@@ -422,6 +422,9 @@ struct Pipeline {
     shaders: Vec<Arc<Shader>>,
     /// Whether a list has bound it yet (its shaders are logged then).
     bound: std::sync::atomic::AtomicBool,
+    /// The frame a list first bound it in (`u64::MAX`: not yet), for
+    /// `VICTORY_SKIP_FROM_FRAME`.
+    first_frame: std::sync::atomic::AtomicU64,
     /// What its host pipeline is made from, and the host pipeline once made
     /// (by a worker: the title may release the pipeline meanwhile).
     #[cfg(windows)]
@@ -451,6 +454,7 @@ pub(crate) fn bound(this: This) {
         return;
     }
     let frame = crate::frame::current();
+    p.first_frame.store(frame, std::sync::atomic::Ordering::Relaxed);
     for shader in &p.shaders {
         tracing::info!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, "first bind");
     }
@@ -499,20 +503,88 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// Selectors for skipping draws and dispatches by their pipeline, to find a
+/// shader that hangs the card by halving (diagnostics). A pipeline is
+/// skipped if one of its shaders is in `VICTORY_SKIP_PIPELINES`, or if any of
+/// these are set and all that are set match it:
+/// - `VICTORY_SKIP_FROM_FRAME=<n>`: first bound in frame `n` or later;
+/// - `VICTORY_SKIP_STAGES=<stage,...>`: one of its shaders is of such a stage
+///   (`vertex`, `pixel`, `mesh`, `compute`, ...);
+/// - `VICTORY_SKIP_HASH_BITS=<k>:<v>`: the low `k` bits of its first shader's
+///   hash are `v` (`1:0` skips about half, `2:1` about a quarter, ...).
+#[derive(Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(all(windows, feature = "diagnostics")), allow(dead_code))]
+struct SkipBy {
+    from_frame: Option<u64>,
+    stages: Vec<String>,
+    hash_bits: Option<(u32, u64)>,
+}
+
+#[cfg_attr(not(all(windows, feature = "diagnostics")), allow(dead_code))]
+impl SkipBy {
+    fn from(frame: Option<&str>, stages: Option<&str>, bits: Option<&str>) -> SkipBy {
+        let from_frame = frame.and_then(|v| v.trim().parse().ok());
+        let stages = stages
+            .map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        let hash_bits = bits.and_then(|v| {
+            let (k, v) = v.trim().split_once(':')?;
+            let k: u32 = k.trim().parse().ok().filter(|k| (1..=32).contains(k))?;
+            let v: u64 = v.trim().parse().ok()?;
+            Some((k, v & ((1u64 << k) - 1)))
+        });
+        SkipBy { from_frame, stages, hash_bits }
+    }
+
+    fn any(&self) -> bool {
+        self.from_frame.is_some() || !self.stages.is_empty() || self.hash_bits.is_some()
+    }
+
+    /// Whether every selector set matches. `first_frame`: `u64::MAX` if not
+    /// bound yet; `stages_hashes`: each shader's stage and hash.
+    fn matches(&self, first_frame: u64, stages_hashes: &[(&str, &str)]) -> bool {
+        self.any()
+            && self.from_frame.is_none_or(|f| first_frame != u64::MAX && first_frame >= f)
+            && (self.stages.is_empty() || stages_hashes.iter().any(|(st, _)| self.stages.iter().any(|s| s == st)))
+            && self.hash_bits.is_none_or(|(k, v)| {
+                stages_hashes
+                    .first()
+                    .and_then(|(_, h)| u64::from_str_radix(h, 16).ok())
+                    .is_some_and(|h| h & ((1u64 << k) - 1) == v)
+            })
+    }
+}
+
 #[cfg(all(windows, feature = "diagnostics"))]
 fn skipped_shader(p: &Pipeline) -> Option<&str> {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    static BY: OnceLock<SkipBy> = OnceLock::new();
     let hashes = HASHES.get_or_init(|| {
         let value = std::env::var("VICTORY_SKIP_PIPELINES").unwrap_or_default();
         parse_skip_hashes(&value)
     });
-    if hashes.is_empty() {
+    let by = BY.get_or_init(|| {
+        let var = |n: &str| std::env::var(n).ok();
+        let by = SkipBy::from(
+            var("VICTORY_SKIP_FROM_FRAME").as_deref(),
+            var("VICTORY_SKIP_STAGES").as_deref(),
+            var("VICTORY_SKIP_HASH_BITS").as_deref(),
+        );
+        if by.any() {
+            tracing::warn!(?by, "draws and dispatches of the pipelines these select are skipped (VICTORY_SKIP_*)");
+        }
+        by
+    });
+    if hashes.is_empty() && !by.any() {
         return None;
     }
-    p.shaders
-        .iter()
-        .find(|shader| hashes.contains(&shader.hash))
-        .map(|shader| shader.hash.as_str())
+    if let Some(shader) = p.shaders.iter().find(|shader| hashes.contains(&shader.hash)) {
+        return Some(shader.hash.as_str());
+    }
+    let stages_hashes: Vec<(&str, &str)> = p.shaders.iter().map(|s| (s.stage, s.hash.as_str())).collect();
+    by.matches(p.first_frame.load(std::sync::atomic::Ordering::Relaxed), &stages_hashes)
+        .then(|| p.shaders.first().map(|s| s.hash.as_str()))
+        .flatten()
 }
 
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -598,6 +670,7 @@ fn hand_out(
         builder,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
+        first_frame: std::sync::atomic::AtomicU64::new(u64::MAX),
     });
     object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
 }
@@ -802,6 +875,23 @@ pub fn save_pipeline_cache() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn skip_selectors_all_must_match() {
+        use super::SkipBy;
+        let none = SkipBy::from(None, None, None);
+        assert!(!none.matches(5, &[("mesh", "00000000000000ff")]));
+        let by = SkipBy::from(Some("900"), Some("mesh, pixel"), Some("1:1"));
+        assert_eq!(by.hash_bits, Some((1, 1)));
+        assert!(by.matches(932, &[("mesh", "00000000000000ff"), ("pixel", "0000000000000000")]));
+        assert!(!by.matches(899, &[("mesh", "00000000000000ff")]), "bound before the frame");
+        assert!(!by.matches(u64::MAX, &[("mesh", "00000000000000ff")]), "not bound yet");
+        assert!(!by.matches(932, &[("compute", "00000000000000ff")]), "another stage");
+        assert!(!by.matches(932, &[("mesh", "00000000000000fe")]), "other low bit");
+        let half = SkipBy::from(None, None, Some("2:3"));
+        assert!(half.matches(0, &[("vertex", "0000000000000007")]));
+        assert!(!half.matches(0, &[("vertex", "0000000000000005")]));
+    }
+
     #[cfg(all(windows, feature = "diagnostics"))]
     #[test]
     fn skip_hashes_accepts_full_hashes_only() {
