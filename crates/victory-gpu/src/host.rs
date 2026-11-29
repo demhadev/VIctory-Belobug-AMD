@@ -38,6 +38,7 @@ const RTV_RING: u32 = 1024;
 
 pub(crate) struct Host {
     pub(crate) device: ID3D12Device,
+    pub(crate) desktop_rdna2: bool,
     queue: ID3D12CommandQueue,
     fence: ID3D12Fence,
     /// The last value signalled on `fence`, behind the submission lock.
@@ -1077,7 +1078,11 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
-        if let Some(desc) = adapter.as_ref().and_then(|a| a.GetDesc1().ok()) {
+        let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let desktop_rdna2 = desc.as_ref().is_some_and(|d| {
+            crate::adapter::desktop_rdna2(d.VendorId, d.DeviceId).is_some()
+        });
+        if let Some(desc) = desc {
             let name = String::from_utf16_lossy(&desc.Description);
             tracing::info!(
                 adapter = name.trim_end_matches('\0'),
@@ -1086,6 +1091,10 @@ fn create() -> windows::core::Result<Host> {
                 vram_mb = desc.DedicatedVideoMemory >> 20,
                 "host D3D12 adapter"
             );
+        }
+        if crate::switch::auto_play_profile() {
+            let profile = if desktop_rdna2 { "desktop-rdna2" } else { "standard" };
+            tracing::info!(profile, "launcher GPU defaults selected");
         }
         tracing::info!("host D3D12 device ready");
         // Said once here rather than only as one refusal per pipeline
@@ -1102,6 +1111,7 @@ fn create() -> windows::core::Result<Host> {
         }
         Ok(Host {
             device,
+            desktop_rdna2,
             queue,
             fence,
             submitted: Mutex::new(0),
@@ -2649,7 +2659,7 @@ fn relay_exact() -> bool {
     // Stage 2 unless `VICTORY_RELAY=1` asks for the first one (the default
     // since the walls of the first room were found drawn in every run with
     // this set and in fewer than half without it).
-    *ON.get_or_init(|| relay() && std::env::var_os("VICTORY_RELAY").is_none_or(|v| v == "2"))
+    *ON.get_or_init(|| relay() && crate::shadow::relay_setting().is_none_or(|v| v == "2"))
 }
 
 /// Whether the pieces the relay fetches from the card's memory come over the
@@ -3281,8 +3291,18 @@ pub(crate) fn joins() -> (usize, usize) {
 
 fn joins_asked() -> (usize, usize) {
     static MOST: OnceLock<(usize, usize)> = OnceLock::new();
-    let of = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<usize>().ok());
-    let (parts, lists) = *MOST.get_or_init(|| (of("VICTORY_JOIN_PARTS").unwrap_or(1).max(1), of("VICTORY_JOIN_LISTS").unwrap_or(48).max(1)));
+    let (parts, lists) = *MOST.get_or_init(|| {
+        let parts = crate::switch::play_value("VICTORY_JOIN_PARTS", "1", "8")
+            .and_then(|v| v.to_str()?.trim().parse::<usize>().ok())
+            .unwrap_or(1)
+            .max(1);
+        let lists = std::env::var("VICTORY_JOIN_LISTS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(48)
+            .max(1);
+        (parts, lists)
+    });
     #[cfg(feature = "diagnostics")]
     if let Some(on) = crate::ab::pick("VICTORY_JOIN_PARTS") {
         return (if on { 8 } else { 1 }, lists);

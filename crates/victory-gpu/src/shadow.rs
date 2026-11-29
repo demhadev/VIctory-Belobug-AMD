@@ -947,7 +947,17 @@ pub(crate) fn relay() -> bool {
     // The crate's own tests run without it unless they ask: several of
     // them look at title memory right after a submission, which the
     // relay's landing thread may still be writing.
-    *ON.get_or_init(|| std::env::var("VICTORY_RELAY").map_or(!cfg!(test), |v| v == "1" || v == "2") && !keeps())
+    *ON.get_or_init(|| {
+        relay_setting()
+            .and_then(|value| value.into_string().ok())
+            .map_or(!cfg!(test), |value| value == "1" || value == "2")
+            && !keeps()
+    })
+}
+
+/// Preserve the raw value for the exact relay, which distinguishes unset from non-Unicode.
+pub(crate) fn relay_setting() -> Option<std::ffi::OsString> {
+    crate::switch::play_value("VICTORY_RELAY", "0", "2")
 }
 
 /// The submission being prepared (its number among those started): what
@@ -2071,7 +2081,10 @@ const KERNEL_PAGE: usize = 4096;
 /// landing was noted in are compared, 4 KiB at a time: a page that is not the
 /// same goes up whole, as before, and so does every other.
 fn land_echo() -> bool {
-    crate::toggled!("VICTORY_LAND_ECHO")
+    crate::toggled!(
+        "VICTORY_LAND_ECHO",
+        crate::switch::play_value("VICTORY_LAND_ECHO", "0", "1").is_none_or(|v| v != "0")
+    )
 }
 
 /// Since the last frame-rate line: bytes found to be a landing's alone, and
@@ -2294,7 +2307,10 @@ unsafe fn word_runs_put_avx2(title: &[u8], held: &mut [u8]) -> Vec<(usize, usize
 /// Whether the pages of [`Shadow::merge_under_writes`] are compared on several
 /// threads (`VICTORY_UNDER_WIDE=0`: on the submitting one).
 fn under_wide() -> bool {
-    crate::toggled!("VICTORY_UNDER_WIDE")
+    crate::toggled!(
+        "VICTORY_UNDER_WIDE",
+        crate::switch::play_value("VICTORY_UNDER_WIDE", "0", "1").is_none_or(|v| v != "0")
+    )
 }
 
 /// What shaders wrote goes into title memory from `at` on: `title` is what

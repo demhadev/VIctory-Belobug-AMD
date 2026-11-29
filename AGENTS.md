@@ -220,6 +220,15 @@ steps. The failing operation is still unknown. Use the tested `-Safe` plus
 relay-off settings for the desktop RDNA 2 launcher default, then repeat the
 measurement with a plain launch.
 
+**RDNA 2 launcher default.** A plain `scripts\play.ps1` launch selects the
+preset from the D3D12 adapter it actually opened. For AMD desktop Navi 21–24,
+it uses the `-Safe` defaults with `VICTORY_RELAY=0`. Its defaults for
+`VICTORY_THIN`, `VICTORY_JOIN_PARTS`, `VICTORY_UPLOAD_AHEAD`,
+`VICTORY_UNDER_WIDE` and `VICTORY_LAND_ECHO` are `0`, `1`, `0`, `0` and `0`.
+An explicit `-More` value overrides the preset. The explicit `-Safe` switch
+keeps its previous defaults so it can reproduce the controls. The run log
+shows the chosen ordinary-launch preset at INFO level.
+
 Other open items:
 
 - The COPY_DEST state bug (step 1 above). Card-side "title buffer … on the card" buffers are bound as root SRVs in the same ExecuteCommandLists batch that copied into them (debug layer id 538). See `shadow.rs` ~5372 and `host/card_steps.rs`.

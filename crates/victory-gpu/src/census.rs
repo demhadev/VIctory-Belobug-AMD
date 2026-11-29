@@ -47,7 +47,7 @@ use windows::Win32::Graphics::Dxgi::{
 use crate::resource::TextureRow;
 use crate::shadow::{CopyRow, Lies};
 
-const AMD: u32 = 0x1002;
+use crate::adapter::{AMD_VENDOR, DesktopRdna2, desktop_rdna2};
 
 /// Seconds between censuses (0: none), from `VICTORY_CENSUS`.
 fn every() -> u64 {
@@ -128,20 +128,20 @@ fn architecture(device: &ID3D12Device) -> Option<(bool, bool)> {
 }
 
 /// The AMD family a device id belongs to, as far as the ids we know say.
-/// RDNA 2 desktop cards are Navi 21 to 24 (the RX 6800 XT is Navi 21,
-/// 0x73BF); the ranges are the families' published id blocks.
 pub(crate) fn amd_family(vendor: u32, device: u32) -> Option<&'static str> {
-    if vendor != AMD {
+    if vendor != AMD_VENDOR {
         return None;
     }
-    Some(match device {
-        0x73A0..=0x73BF => "RDNA 2, Navi 21 (RX 6800 / 6800 XT / 6900 XT / 6950 XT)",
-        0x73C0..=0x73DF => "RDNA 2, Navi 22 (RX 6700 / 6750)",
-        0x73E0..=0x73FF => "RDNA 2, Navi 23 (RX 6600 / 6650)",
-        0x7420..=0x743F => "RDNA 2, Navi 24 (RX 6400 / 6500)",
-        0x7440..=0x749F => "RDNA 3",
-        0x7550..=0x75BF => "RDNA 4",
-        _ => "AMD, family not known here",
+    Some(match desktop_rdna2(vendor, device) {
+        Some(DesktopRdna2::Navi21) => "RDNA 2, Navi 21 (RX 6800 / 6800 XT / 6900 XT / 6950 XT)",
+        Some(DesktopRdna2::Navi22) => "RDNA 2, Navi 22 (RX 6700 / 6750)",
+        Some(DesktopRdna2::Navi23) => "RDNA 2, Navi 23 (RX 6600 / 6650)",
+        Some(DesktopRdna2::Navi24) => "RDNA 2, Navi 24 (RX 6400 / 6500)",
+        None => match device {
+            0x7440..=0x749F => "RDNA 3",
+            0x7550..=0x75BF => "RDNA 4",
+            _ => "AMD, family not known here",
+        },
     })
 }
 
@@ -261,7 +261,7 @@ fn take() -> Vec<String> {
         if let Some(d) = &card.desc {
             let name = String::from_utf16_lossy(&d.Description[..d.Description.iter().position(|&c| c == 0).unwrap_or(128)]);
             let family = amd_family(d.VendorId, d.DeviceId);
-            amd = d.VendorId == AMD;
+            amd = d.VendorId == AMD_VENDOR;
             rdna2 = family.is_some_and(|f| f.starts_with("RDNA 2"));
             lines.push(format!(
                 "the card: {} (vendor {:#06x}, device {:#06x}{}), {} of its own, {} of the PC's shared with it",
@@ -487,5 +487,6 @@ mod tests {
         assert!(amd_family(0x1002, 0x73BF).is_some_and(|f| f.contains("Navi 21")));
         assert!(amd_family(0x1002, 0x73DF).is_some_and(|f| f.starts_with("RDNA 2")));
         assert_eq!(amd_family(0x10DE, 0x73BF), None);
+        assert_eq!(amd_family(0x1002, 0x7440), Some("RDNA 3"));
     }
 }
