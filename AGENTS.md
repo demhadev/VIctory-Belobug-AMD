@@ -148,7 +148,7 @@ If the GPU is then not lost:
 `b687ed1` adds bisection selectors: `VICTORY_SKIP_FROM_FRAME`,
 `VICTORY_SKIP_STAGES` and `VICTORY_SKIP_HASH_BITS` (see `pipeline.rs`, `SkipBy`).
 
-**State after scan34 (latest).** With the merged fixes, debug ids 538, 646 and
+**State after scan34.** With the merged fixes, debug ids 538, 646 and
 1419 are all 0. The GPU is still lost (0x887A0005/0x887A0007) when the opening
 cutscene's heavy scene starts.
 - **scan31:** with `VICTORY_SKIP_FROM_FRAME=900` the title drew only 1 draw per
@@ -191,6 +191,34 @@ Disabling card steps is a candidate. The pair reached the three-minute test
 window, and one still logged removal. The remaining single-switch pairs and
 a matching `-Safe` control can help distinguish a more stable configuration
 from another shift in loss timing.
+
+**State after scan43 (latest).** The rest of the `-Safe` sweep used the same
+Series S diagnostics binary and WARN logging, in serial pairs. Both matched
+`-Safe` controls and six more one-switch pairs logged exit `0x887A0005` with
+reason `0x887A0007` before the harness requested closure. Times from actual
+title-process start, in seconds:
+
+| Scan | One switch set to `0` | Runs A / B |
+|---|---|---|
+| 36 | None (`-Safe` control) | 63.05 / 55.06 |
+| 37 | `VICTORY_RELAY` | Rendering at 180.26 / 180.33, no loss logged |
+| 38 | `VICTORY_CARD_AWAKE` | 48.60 / 47.96 |
+| 39 | `VICTORY_WIDE_BACK` | 57.04 / 69.91 |
+| 40 | `VICTORY_INDIRECT_WINDOW` | 71.03 / 71.30 |
+| 41 | `VICTORY_INDIRECT_BATCH` | 53.64 / 63.03 |
+| 42 | `VICTORY_JOIN_COPIES` | 70.01 / 69.67 |
+| 43 | `VICTORY_CARD_REHASH_RUNS` | 70.17 / 70.26 |
+
+Relay off reached the cutscene in both trials, changed images through the
+endpoint and rendered at about 5 fps (200.4 and 194.7 ms). Both processes
+required the timed harness to stop them after requesting closure. Reports are
+local under `D:\VIctory\reports\scan36\` through `scan43\`.
+
+Relay off is the only pair with both three-minute endpoints and no logged
+loss. It disables relay-exact and the implicit late wait and can bypass card
+steps. The failing operation is still unknown. Use the tested `-Safe` plus
+relay-off settings for the desktop RDNA 2 launcher default, then repeat the
+measurement with a plain launch.
 
 Other open items:
 
