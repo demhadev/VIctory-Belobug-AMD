@@ -1578,23 +1578,14 @@ impl State {
             if sampler_heap.is_none() {
                 sampler_heap = crate::host::host().and_then(|h| h.fallback_sampler_heap().cloned());
             }
-            if view_heap.is_none() || sampler_heap.is_none() {
+            let (Some(view_heap), Some(sampler_heap)) = (view_heap, sampler_heap) else {
                 once!("a draw or dispatch without both host descriptor heaps is dropped");
                 return false;
-            }
-            let mut heaps: Vec<Option<ID3D12DescriptorHeap>> = Vec::with_capacity(2);
-            if let Some(h) = view_heap {
-                list.keep(&h);
-                heaps.push(Some(h));
-            }
-            if let Some(h) = sampler_heap {
-                list.keep(&h);
-                heaps.push(Some(h));
-            }
-            if !heaps.is_empty() {
-                // SAFETY: an open list and shader-visible heaps.
-                unsafe { l.SetDescriptorHeaps(&heaps) };
-            }
+            };
+            list.keep(&view_heap);
+            list.keep(&sampler_heap);
+            // SAFETY: an open list and shader-visible heaps.
+            unsafe { l.SetDescriptorHeaps(&[Some(view_heap), Some(sampler_heap)]) };
             self.host_heaps = self.heaps;
             self.host_heaps_set = true;
             self.host_roots = [0; 2];
