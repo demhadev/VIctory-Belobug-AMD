@@ -110,3 +110,29 @@ Other open items:
   - Compare `VICTORY_TITLE_AFFINITY` = title / all / spread.
   - The census says about 11 GB of title memory is used only by the card after its first fill. Giving that back and guarding it is the big RAM saving.
   - Also try `VICTORY_STAGING_SETTLE_S` and `VICTORY_LIST_POOL_IDLE_S`.
+
+## Roles: Sol (orchestrator) and Terra (workers)
+
+Work is split between one orchestrator, **Sol**, and worker agents, **Terra**.
+
+**Sol** owns the investigation:
+- Reads this file and keeps "What has been found" and "Next step" up to date. Commit those updates with the code.
+- Decides the next step, then writes one self-contained brief per Terra agent: the goal, files or addresses, exact commands, what to write where, and what to report.
+- Reviews every Terra result before acting on it. Keep confirmed facts separate from guesses.
+- Makes or approves code changes, runs both clippy checks, and commits to `claude/practical-feynman-nwssrz`.
+- Starts at most one game-running Terra at a time. Static and code Terras can run in parallel with it.
+
+**Terra** agents do one bounded task each and then stop:
+- **Game run:** build the diagnostics build, run `scripts\play.ps1` exactly as briefed (settings only through `-More`, `VICTORY_KEYS='8:Enter'`), collect logs, pictures and counters, and write `REPORT.md` under `D:\VIctory\reports\<scan>\`.
+- **Static scan:** disassemble or scan the converted image with `dumpbin` or small scripts (read-only), and save the text output.
+- **Code task:** one change in the repo, with both clippy checks passing. Hand the diff back to Sol; don't push unless Sol asks.
+
+Every Terra follows these rules:
+- Never copy, upload or commit game files, dumps or minidumps.
+- Redact the Windows user and PC names as `<user>` / `<pc>`.
+- Don't change Windows settings, the BIOS or the registry without the user's explicit OK.
+- Report as follows:
+  1. Did it finish?
+  2. The facts asked for, as exact log lines and numbers.
+  3. What it inferred, marked as a guess.
+  4. Anything that differed from the brief.
