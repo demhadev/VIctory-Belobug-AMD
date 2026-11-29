@@ -170,3 +170,40 @@ Every Terra follows these rules:
   2. The facts asked for, as exact log lines and numbers.
   3. What it inferred, marked as a guess.
   4. Anything that differed from the brief.
+
+## Codex work
+
+All three code branches start at `2f8e258`. Both Windows-target clippy checks
+passed on each branch head, with default features and with all features.
+
+- `codex/ambient-srv` at `182ad04` (fix `90df16e`) marks the ambient pass's
+  `t0` SRV range volatile. Radiance and Air never access it. Resolve still
+  binds real depth. Confirm id 646 is absent with ambient enabled after
+  reaching the opening cutscene. A second run with `VICTORY_AMBIENT_AIR='1'`
+  can exercise Air if the cutscene dispatches that role.
+- `codex/sampler-heap` at `bd8c1b8` (fix `0508011`) binds both heaps before
+  setting a directly indexed title root signature, using the existing
+  fallbacks where the title supplies no host heap. Confirm id 1419 is absent
+  through the opening cutscene and report any dropped draws or dispatches
+  due to missing host descriptor heaps.
+- `codex/mixer-fix` at `d8c2b83` (fix `279ad03`, section guard `11d6ad3`)
+  applies the byte-checked audio mixer fix by default, after `VICTORY_PATCH`.
+  Confirm one `audio mixer fix: applied` line and story loading through to
+  the opening cutscene with the built-in default and no manual patch.
+
+After scan29 and approval to merge, take sampler-heap first for the shared
+title binding path, then ambient-srv for id 646, then the independent mixer
+fix. Run the diagnostics build once with the command below and the default
+shader loop limits. Game validation is pending.
+
+```text
+cargo build --locked --profile diag -p victory --features diagnostics
+.\scripts\play.ps1 -Exe '<game folder>\game_scarlett_master.exe' -Console series-s -More @{ VICTORY_KEYS='8:Enter'; VICTORY_AMBIENT='0.8'; VICTORY_D3D12_DEBUG='1'; VICTORY_D3D12_DRED='light' }
+```
+
+Start the story and close 3 minutes after launch. In
+`D:\VIctory\reports\codex-fixes\REPORT.md`, report the mixer and ambient log
+lines, counts for ids 538, 646 and 1419, the last cutscene milestone, and
+whether the GPU was lost, with the DXGI reason and first DRED breadcrumb if
+present. Include fps, ms/frame and draws/frame every 2 seconds after the
+title card. Redact Windows user and PC names as `<user>` and `<pc>`.
