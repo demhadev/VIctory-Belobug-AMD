@@ -17,11 +17,31 @@ const MIXER_SITE: crate::resolution::Site = crate::resolution::Site {
     bytes: MIXER_ORIGINAL,
 };
 
+fn mixer_site_is_code(sections: &[victory_pe::SectionInfo]) -> bool {
+    const READ_EXECUTE: u32 = 0x6000_0000;
+    let end = MIXER_SITE.at + MIXER_ORIGINAL.len();
+    sections.iter().any(|section| {
+        let start = section.rva as usize;
+        section.characteristics & READ_EXECUTE == READ_EXECUTE
+            && start <= MIXER_SITE.at
+            && start
+                .checked_add(section.virtual_size as usize)
+                .is_some_and(|limit| end <= limit)
+    })
+}
+
 /// Retarget the mixer early return to the exit that releases its lock.
-pub(crate) fn apply_mixer_fix(base: usize, size: usize) {
+pub(crate) fn apply_mixer_fix(base: usize, info: &victory_pe::ImageInfo) {
     if std::env::var_os("VICTORY_MIXER_FIX").is_some_and(|v| v == "0") {
         return;
     }
+    if !mixer_site_is_code(&info.sections) {
+        tracing::warn!(
+            "audio mixer fix: site is not in a readable executable section; not applied"
+        );
+        return;
+    }
+    let size = info.size_of_image as usize;
     let fixed = crate::resolution::Site {
         bytes: MIXER_FIXED,
         ..MIXER_SITE
@@ -133,6 +153,27 @@ pub(crate) fn apply(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixer_requires_readable_executable_section() {
+        let mut section = victory_pe::SectionInfo {
+            name: ".text".into(),
+            rva: MIXER_SITE.at as u32,
+            virtual_size: MIXER_ORIGINAL.len() as u32,
+            file_offset: 0,
+            file_size: 0,
+            characteristics: 0x6000_0000,
+        };
+        assert!(mixer_site_is_code(&[section.clone()]));
+        section.virtual_size -= 1;
+        assert!(!mixer_site_is_code(&[section.clone()]));
+        section.virtual_size += 1;
+        section.characteristics = 0x2000_0000;
+        assert!(!mixer_site_is_code(&[section.clone()]));
+        section.characteristics = 0x4000_0000;
+        assert!(!mixer_site_is_code(&[section]));
+        assert!(!mixer_site_is_code(&[]));
+    }
 
     #[test]
     fn mixer_byte_check() {
