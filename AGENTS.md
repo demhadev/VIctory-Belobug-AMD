@@ -148,6 +148,35 @@ If the GPU is then not lost:
 `b687ed1` adds bisection selectors: `VICTORY_SKIP_FROM_FRAME`,
 `VICTORY_SKIP_STAGES` and `VICTORY_SKIP_HASH_BITS` (see `pipeline.rs`, `SkipBy`).
 
+**State after scan34 (latest).** With the merged fixes, debug ids 538, 646 and
+1419 are all 0. The GPU is still lost (0x887A0005/0x887A0007) when the opening
+cutscene's heavy scene starts.
+- **scan31:** with `VICTORY_SKIP_FROM_FRAME=900` the title drew only 1 draw per
+  frame and the GPU was still lost. So the hang is NOT in the title's shaders.
+  Look at the layer's own GPU work (copies, card steps, hashing, relay,
+  uploads) or at the driver.
+- **scan32/33:** `VICTORY_UPLOAD_AHEAD=0`, `VICTORY_RELAY_COPY=0`,
+  `VICTORY_JOIN_PARTS=1`, `VICTORY_LAND_ECHO=0` and `VICTORY_UNDER_WIDE=0` don't help.
+  `-Safe` lasts longer (67 and 141 s) and plays the cutscene, credits included.
+  `VICTORY_THIN=0` alone lasts longer too (62 and 70 s). Every run is still lost,
+  so THIN only shifts the timing.
+- **scan34:** the monitor is on the RX 6800 XT. Disabling the integrated GPU
+  (Device Manager) didn't help. **The user must re-enable "AMD Radeon(TM)
+  Graphics" in Device Manager.**
+- At every loss "nothing of ours was running on the card", the DRED breadcrumbs
+  are empty, and the debug layer says another device context hung. Windows'
+  live dump: 0x141 VIDEO_ENGINE_TIMEOUT, amdkmdag.sys.
+
+Next candidates, in order:
+1. **The driver.** Try another AMD driver version: the current one is
+   32.0.21045.29003 (2026-11-17). Do a clean swap with AMD's installer
+   "factory reset" or AMD Cleanup Utility, and only with the user's OK.
+2. **The layer's own main-queue passes** (card steps / `VICTORY_CARD_STEPS`,
+   card hashing, relay `VICTORY_RELAY`, `VICTORY_CARD_AWAKE`, `VICTORY_WIDE_BACK`,
+   `VICTORY_INDIRECT_*`; see play.ps1's defaults). Turn them off one at a time
+   on top of `-Safe`.
+3. Look at the converted-image 10 s stall seen in scan34 run A (rare).
+
 Other open items:
 
 - The COPY_DEST state bug (step 1 above). Card-side "title buffer … on the card" buffers are bound as root SRVs in the same ExecuteCommandLists batch that copied into them (debug layer id 538). See `shadow.rs` ~5372 and `host/card_steps.rs`.
