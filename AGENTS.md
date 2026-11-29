@@ -84,28 +84,42 @@ by a local agent session that gets a "TEST TO RUN" text. Write those as a fenced
    - Windows' live dump: VIDEO_ENGINE_TIMEOUT_DETECTED (0x141), amdkmdag.sys, a real engine timeout. It doesn't say which engine.
    - GPU-based validation and WARP both run too slowly to reach the scene; the title's own watchdog ends them at +0x23cf683.
 
-## Next step (pending: scan27)
+## Next step (after scan27)
 
-Main suspect: a translated shader loop running far too long on RDNA 2. Loops are capped at 2^20 iterations by default (`crates/victory-shader/src/emit/mod.rs`, `loop_limit`).
+scan27 raised the limits by mistake. Without the switch the limits are already
+per stage: 128 for pixel, 256 for mesh and vertex, 4,096 for compute (see
+`count_iteration` in `crates/victory-shader/src/emit/lower.rs`). Any value
+given applies to every stage. The comment there says the original developer
+hit this same loss in the opening cutscene ("lost the card 14-25 frames in, in
+a minimap or shadow mesh draw; with every loop cut at 64 it ran 90 frames...
+once shaders stop reading data that is not there yet"). In scan27 frames went
+from 41 ms to 260 ms and 1,175 ms (634, then 4,032 draws) just before the loss.
 
-The test to give the user:
+Root cause to fix: shaders read buffer data that hasn't reached the card yet,
+so loops get garbage counts and run until the GPU times out.
 
-```text
-Up to two game runs, as scan24 run A (same play.ps1 line and -More, heavy apps closed, TdrDelay not set). Write only under D:\VIctory\reports\scan27\run-a and run-b; redact user/PC names; never copy game files. Pictures every 5 s from 30 s.
-Changing the loop limit changes every translated shader, so the first run recompiles everything. Allow 6 minutes.
-Run A: add VICTORY_SHADER_LOOP_LIMIT='4096'.
-Run B: only if A gets past the title card without a GPU reset: VICTORY_SHADER_LOOP_LIMIT='65536'.
-For each run report: GPU lost or not (and when); how far the pictures got and what they show; whether the cutscene played and sounded right; fps, ms/frame and draws/frame every 10 s after the title card; the "when the host device went" line if any.
-```
+1. **Top priority, a code fix.** The COPY_DEST bug (debug layer id 538): card-side
+   copies "title buffer … on the card" are bound as root SRVs in the same
+   ExecuteCommandLists batch that copied into them, with no barrier. That is
+   exactly "data not there yet". See `shadow.rs` around line 5372 (`card_for`, the
+   `Card` struct, `send_up` and `take_dirty`), `host/card_steps.rs` (line ~1279 has
+   the COPY_DEST→COMMON transition one path uses) and the `CopyBufferRegion` call
+   sites in `host.rs`. Add the missing transition after every copy into a card
+   buffer. Check that a debug-layer run (`VICTORY_D3D12_DEBUG=1`) shows no id 538.
+2. **Then a game run, two runs:**
+   - A: the fixed build with default limits.
+   - B: the fixed build with `VICTORY_SHADER_LOOP_LIMIT='64'`.
 
-What to do with the result:
-
-- **A survives, B doesn't:** a runaway loop. Bisect the pipelines first made near the title card with `VICTORY_SKIP_PIPELINES=<hash,...>` (diagnostics). Then fix that shader's translation in `crates/victory-shader`.
-- **A still resets:** bisect with `VICTORY_SKIP_PIPELINES` over the pipelines from the "pipeline library: made" log lines in the last seconds before the loss.
+   Report for each: whether the GPU is lost, fps, ms per frame and draws per
+   frame every 2 s after the title card, and how far the cutscene gets.
+3. If it is still lost, find the draw. The developer's note points at a
+   minimap or shadow mesh draw. Bisect the pipelines made in the last seconds
+   before the loss with `VICTORY_SKIP_PIPELINES=<hash,...>`, then find which
+   buffer that shader reads too early.
 
 Other open items:
 
-- Pending suggested task: a COPY_DEST state bug. Card-side "title buffer … on the card" buffers are bound as root SRVs in the same ExecuteCommandLists batch that copied into them (debug layer id 538). See `shadow.rs` ~5372 and `host/card_steps.rs`.
+- The COPY_DEST state bug (step 1 above). Card-side "title buffer … on the card" buffers are bound as root SRVs in the same ExecuteCommandLists batch that copied into them (debug layer id 538). See `shadow.rs` ~5372 and `host/card_steps.rs`.
 - After the game plays: performance on the RX 6800 XT.
   - Compare `VICTORY_TITLE_AFFINITY` = title / all / spread.
   - The census says about 11 GB of title memory is used only by the card after its first fill. Giving that back and guarding it is the big RAM saving.
