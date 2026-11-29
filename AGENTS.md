@@ -32,8 +32,8 @@ Both must pass. Cross-compiling needs llvm-ml / clang-cl via cargo `[env]` in
 
 - Ryzen 5 9600X (SMT now on: 12 logical processors), 32 GB RAM, RX 6800 XT
   (RDNA 2, driver 32.0.21045.29003), plus the CPU's integrated Radeon (not used).
-- Game dump at `D:\High seas\Game\game_scarlett_master.exe` (build 1.0.2.1,
-  BLAKE3 b99f876b74d4a77f…). Repo checkout at `D:\VIctory\VIctory-Belobug-AMD`.
+- Game dump at `<game folder>\game_scarlett_master.exe` (build 1.0.2.1,
+  BLAKE3 b99f876b74d4a77f…). The repo is checked out on the user's PC.
 - Converted image: `%LOCALAPPDATA%\victory\cache\images\victory-image-b99f876b74d4a77f.dll`,
   base 0x140000000, RVA = address − 0x140000000. Static analysis uses
   `dumpbin /disasm /range:` on that DLL (on the user's PC only).
@@ -53,7 +53,7 @@ by a local agent session that gets a "TEST TO RUN" text. Write those as a fenced
 - Usual run: launch, start the story, close 3 minutes after launch (force-stop
   if the process stays).
 - The user's standard line (scan24 run A):
-  `scripts\play.ps1 -Exe 'D:\High seas\Game\game_scarlett_master.exe' -Console series-s -More @{ VICTORY_KEYS='8:Enter'; VICTORY_PATCH='5267747:0F84AE050000:0F8432050000'; VICTORY_D3D12_DRED='light' }`
+  `scripts\play.ps1 -Exe '<game folder>\game_scarlett_master.exe' -Console series-s -More @{ VICTORY_KEYS='8:Enter'; VICTORY_PATCH='5267747:0F84AE050000:0F8432050000'; VICTORY_D3D12_DRED='light' }`
 - Run only one game at a time: the runs share the GPU, so a reset in one
   would end them all.
 
@@ -121,6 +121,21 @@ so loops get garbage counts and run until the GPU times out.
    minimap or shadow mesh draw. Bisect the pipelines made in the last seconds
    before the loss with `VICTORY_SKIP_PIPELINES=<hash,...>`, then find which
    buffer that shader reads too early.
+
+**After scan28.** The barrier fix cleared id 538, but the GPU is still lost.
+The debug layer now shows two other errors, both from compute passes in the cutscene:
+- **646:** a UAV descriptor in an SRV table.
+- **1419:** a root signature whose flags index the sampler heap directly, set
+  before any sampler heap is bound.
+
+646 comes from the layer's own lighting stand-in, `crates/victory-gpu/src/ambient.rs`.
+It is on by default: `play.ps1` sets `VICTORY_AMBIENT=0.8`. For the `Radiance` and
+`Air` roles, `draw.rs::ambient` passes the image's UAV as `depth`, and that is bound
+in `DescriptorTable(SRV(t0))`. The next test is a run with `VICTORY_AMBIENT='0'`.
+If the GPU is then not lost:
+- give those roles a real SRV (or a null SRV) for t0, or mark the range
+  `DESCRIPTORS_VOLATILE` if their shaders never read t0;
+- see whether 1419 comes from restoring a title root signature after the ambient pass.
 
 Other open items:
 
