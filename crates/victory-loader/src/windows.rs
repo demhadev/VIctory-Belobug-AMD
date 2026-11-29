@@ -87,6 +87,7 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     // Byte patches of the title's code, if given (`VICTORY_PATCH`).
     if !loaded.info.is_dll() {
         crate::patch::apply(loaded.base());
+        crate::patch::apply_mixer_fix(loaded.base(), loaded.info.size_of_image as usize);
     }
     // The title's own state by image offsets, if asked (`VICTORY_PEEK`).
     #[cfg(feature = "diagnostics")]
