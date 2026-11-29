@@ -9,6 +9,61 @@ use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+const MIXER_ORIGINAL: &[u8] = &[0x0f, 0x84, 0xae, 0x05, 0x00, 0x00];
+const MIXER_FIXED: &[u8] = &[0x0f, 0x84, 0x32, 0x05, 0x00, 0x00];
+const MIXER_SITE: crate::resolution::Site = crate::resolution::Site {
+    at: 0x5267747,
+    what: "audio mixer early return",
+    bytes: MIXER_ORIGINAL,
+};
+
+fn mixer_site_is_code(sections: &[victory_pe::SectionInfo]) -> bool {
+    const READ_EXECUTE: u32 = 0x6000_0000;
+    let end = MIXER_SITE.at + MIXER_ORIGINAL.len();
+    sections.iter().any(|section| {
+        let start = section.rva as usize;
+        section.characteristics & READ_EXECUTE == READ_EXECUTE
+            && start <= MIXER_SITE.at
+            && start
+                .checked_add(section.virtual_size as usize)
+                .is_some_and(|limit| end <= limit)
+    })
+}
+
+/// Retarget the mixer early return to the exit that releases its lock.
+pub(crate) fn apply_mixer_fix(base: usize, info: &victory_pe::ImageInfo) {
+    if std::env::var_os("VICTORY_MIXER_FIX").is_some_and(|v| v == "0") {
+        return;
+    }
+    if !mixer_site_is_code(&info.sections) {
+        tracing::warn!(
+            "audio mixer fix: site is not in a readable executable section; not applied"
+        );
+        return;
+    }
+    let size = info.size_of_image as usize;
+    let fixed = crate::resolution::Site {
+        bytes: MIXER_FIXED,
+        ..MIXER_SITE
+    };
+    // SAFETY: the image is mapped and no title code has run yet.
+    let already = unsafe { crate::resolution::matches(base, size, &fixed) };
+    if already == crate::frame_rate::Patched::Done {
+        tracing::info!("audio mixer fix: already applied");
+        return;
+    }
+    // SAFETY: the image is mapped and no title code has run yet.
+    match unsafe { crate::resolution::write(base, size, &MIXER_SITE, MIXER_FIXED) } {
+        crate::frame_rate::Patched::Done => tracing::info!("audio mixer fix: applied"),
+        crate::frame_rate::Patched::Differs => {
+            tracing::warn!("audio mixer fix: bytes differ; not applied")
+        }
+        crate::frame_rate::Patched::Failed(why) => {
+            tracing::warn!(why, "audio mixer fix: not applied")
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Patch {
     rva: usize,
@@ -98,6 +153,58 @@ pub(crate) fn apply(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixer_requires_readable_executable_section() {
+        let mut section = victory_pe::SectionInfo {
+            name: ".text".into(),
+            rva: MIXER_SITE.at as u32,
+            virtual_size: MIXER_ORIGINAL.len() as u32,
+            file_offset: 0,
+            file_size: 0,
+            characteristics: 0x6000_0000,
+        };
+        assert!(mixer_site_is_code(std::slice::from_ref(&section)));
+        section.virtual_size -= 1;
+        assert!(!mixer_site_is_code(std::slice::from_ref(&section)));
+        section.virtual_size += 1;
+        section.characteristics = 0x2000_0000;
+        assert!(!mixer_site_is_code(std::slice::from_ref(&section)));
+        section.characteristics = 0x4000_0000;
+        assert!(!mixer_site_is_code(&[section]));
+        assert!(!mixer_site_is_code(&[]));
+    }
+
+    #[test]
+    fn mixer_byte_check() {
+        let mut image = MIXER_ORIGINAL.to_vec();
+        let original = crate::resolution::Site {
+            at: 0,
+            ..MIXER_SITE
+        };
+        let fixed = crate::resolution::Site {
+            bytes: MIXER_FIXED,
+            ..original
+        };
+        let check = |bytes: &[u8], site: &crate::resolution::Site| {
+            // SAFETY: the slice remains mapped for the duration of the check.
+            unsafe { crate::resolution::matches(bytes.as_ptr() as usize, bytes.len(), site) }
+        };
+        assert_eq!(check(&image, &original), crate::frame_rate::Patched::Done);
+        assert_eq!(check(&image, &fixed), crate::frame_rate::Patched::Differs);
+        image.copy_from_slice(MIXER_FIXED);
+        assert_eq!(check(&image, &fixed), crate::frame_rate::Patched::Done);
+        image[0] = 0xcc;
+        assert_eq!(
+            check(&image, &original),
+            crate::frame_rate::Patched::Differs
+        );
+        assert_eq!(check(&image, &fixed), crate::frame_rate::Patched::Differs);
+        assert_eq!(
+            check(&image[..5], &original),
+            crate::frame_rate::Patched::Failed("outside the image")
+        );
+    }
 
     #[test]
     fn patches_parse() {
