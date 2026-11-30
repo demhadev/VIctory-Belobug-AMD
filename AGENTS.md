@@ -277,7 +277,7 @@ allocations. No title-backing reclaim was measured.
 
 Reports are local under `D:\VIctory\reports\scan45\` and `scan46\`.
 
-**State after scan47 (latest).** A 780 s `all` repeat rendered to its timed
+**State after scan47.** A 780 s `all` repeat rendered to its timed
 stop with no logged loss. The recurring over-the-shoulder view showed about
 8 fps and 126.1 ms per frame near the stop. Mapped camera, pause and movement
 taps gave no visible response. The input poll may have missed the taps.
@@ -288,6 +288,30 @@ Next, use a repeatable playable checkpoint for the gameplay comparison. For
 the GPU-loss mechanism, `VICTORY_RELAY=1` can distinguish relay-exact from
 earlier relay behavior, and `VICTORY_RELAY=0` with `VICTORY_LATE_WAIT=3` can
 test the late waits separately. The current preset is the measured workaround.
+
+**State after scan48 (latest).** The plain RDNA 2 control with `all`
+rendered through 210.36 s with no logged removal. It averaged 7.90 fps
+(126.55 ms, p95 136.15 ms) in the visually matched recurring view.
+`VICTORY_RELAY=1` logged the relay worker with `exact=false` and lost the
+GPU at 45.63 and 45.24 s. `VICTORY_LATE_WAIT=3` with relay still off lost it
+at 41.34 and 41.79 s. All four logged `0x887A0005` and `0x887A0007` with
+empty DRED breadcrumbs. The stage-3 tests had 28 and 13 submissions ahead
+at the reported loss. The latter had no recent pipeline creations in its
+bounded device-removal history. None reached a matched FPS interval.
+The report is local under `D:\VIctory\reports\scan48\`.
+
+Stage 3 is sufficient to reproduce here. Relay-exact and the relay worker
+are unnecessary for that reproduction. The exact failing operation remains
+unknown. Leave the stable launcher preset in place while testing narrower
+late-wait stages and other performance changes.
+
+The ambient-light stand-in now uses a separate root signature for Radiance
+and Air. Only Resolve binds an SRV for actual depth. This removes the old
+UAV-as-SRV binding and preserves the look of the intended shader passes.
+The focused test builds all six passes, and the game probe will check debug
+messages and pass execution on the RX 6800 XT. The connection to any visible
+glitch is unverified. Late depth-twin reads remain a separate defect to
+reproduce on a synthetic draw before changing the live render state.
 
 Other open items:
 
