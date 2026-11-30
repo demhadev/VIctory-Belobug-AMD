@@ -3779,6 +3779,7 @@ impl State {
         }).collect();
         tracing::info!(
             frame = crate::queue::presented() + 1, vertices, ?shaders,
+            pipeline_state = pipeline.as_ref().map_or("", |p| p.state.as_str()),
             viewports = ?self.viewports, scissors = ?self.scissors, ?targets, ?depth,
             "D3D12 viewport warning draw (ID 1378)"
         );

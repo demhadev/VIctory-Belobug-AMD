@@ -40,6 +40,15 @@ if ($Rdna2) { $settings.VICTORY_WINDOWS_BAR_MB = '1024' }
 if ($Fsr4K) { $settings.VICTORY_FSR_4K = $Fsr4K.ToLowerInvariant() }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
+# The Series S FidelityFX path can divide by zero at 720p output.
+if ($Console -eq 'series-s' -and
+    $settings.VICTORY_OUTPUT -match '^\s*1280\s*x\s*720\s*$' -and
+    (!$settings.VICTORY_FSR_4K -or $settings.VICTORY_FSR_4K -eq '0') -and
+    !$settings.ContainsKey('VICTORY_UPSCALER')) {
+    $settings.VICTORY_UPSCALER = '6'
+    Write-Host 'Using the title upscaler for 720p Series S output.'
+}
+
 $victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"
 if (-not (Test-Path $victory)) { Write-Host "No $victory. Build it first (README.md)."; exit 1 }
 if (-not (Test-Path $Exe)) { Write-Host "No $Exe."; exit 1 }

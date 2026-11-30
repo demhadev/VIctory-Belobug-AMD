@@ -349,7 +349,7 @@ composition draw, or depth-plane draw. A callback outside a tagged call
 is counted as unknown. Confirm registration and compare callback totals
 against the InfoQueue warnings before interpreting the attribution.
 
-**State after scans51–52 (latest).** All 427 scan51 ID 1378 messages matched
+**State after scans51–52.** All 427 scan51 ID 1378 messages matched
 callbacks from ordinary title `DrawInstanced` calls. The compositor,
 depth-plane pass and unknown bucket each had zero. The title held past 180 s
 without a removal in that debug run. The first several matching draws are
@@ -376,6 +376,29 @@ state across another list's submission. The back-buffer barriers are still
 recorded explicitly. A debug control and an explicit late-wait test are
 needed to check this change on the RX 6800 XT. The race is a candidate for
 incorrect barriers and is not established as the cause of the device loss.
+
+**State after scans53–54 (latest).** The queue-order Present fix rendered
+through 180 s with the D3D12 debug layer and actual two-plane composition.
+There were zero severity 0/1 messages, zero 538, 646 and 1419, and no DXGI
+removal. The patched late-wait stages 1 and 3 still lost the GPU at 45.90 and
+42.10 s with the same DXGI codes. The presentation race fix therefore does
+not resolve the late-wait loss. Keep the stable RDNA 2 defaults.
+
+All 419 ID 1378 callbacks in the debug control were ordinary title draws.
+The first 12 sampled draws had six vertices, a full 1920x1080 viewport and
+scissor, a single 1920x1080 mip-0 color target (format 67), and a 1280x720
+mip-0 depth texture with DSV format 20. Both were single-sampled. The actual
+depth and stencil pipeline state is now logged alongside these views.
+Determine whether the draw uses the smaller DSV before altering the binding.
+
+The matched recurring scene in scan54 averaged 8.057 fps at 1080p and
+10.052 fps at 720p with the title upscaler (124.12 and 99.49 ms per frame).
+That is a second roughly 25% gain with ten matching local picture anchors.
+Both rendered past 210 s with no logged loss. The launcher now chooses the
+tested title upscaler when Series S output is explicitly set to 1280x720
+and neither an upscaler override nor PC FSR is requested. The 1080p default
+remains. Player control and 30 fps rendering remain unverified.
+Reports are local under `D:\VIctory\reports\scan53\` and `scan54\`.
 
 Other open items:
 
