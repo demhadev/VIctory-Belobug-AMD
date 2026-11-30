@@ -3767,6 +3767,8 @@ impl State {
             list.note_op(|| self.op_text(format!("draw {count}x{instances}"), false));
             // SAFETY: an open list with everything set.
             unsafe {
+                #[cfg(feature = "diagnostics")]
+                let _source = crate::host::viewport_debug::enter(crate::host::viewport_debug::Source::Ordinary);
                 list.list
                     .DrawInstanced(count, instances, from, first_instance)
             };

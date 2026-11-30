@@ -313,7 +313,7 @@ messages and pass execution on the RX 6800 XT. The connection to any visible
 glitch is unverified. Late depth-twin reads remain a separate defect to
 reproduce on a synthetic draw before changing the live render state.
 
-**State after scan49 (latest).** A plain RDNA 2 launch with the D3D12 debug
+**State after scan49.** A plain RDNA 2 launch with the D3D12 debug
 layer active recorded the ambient `Radiance` and `Resolve` passes at 39.78
 and 40.33 s. Air remained disabled. There were zero severity 0/1 messages
 and zero IDs 646, 1419 and 538. At 180.21 s it was rendering at about 8 fps
@@ -326,6 +326,28 @@ undefined if that viewport is selected. ID 820 appeared eight times for
 clear values differing from the optimized values, a performance warning.
 Identify the offending draw and effective view sizes before changing the
 viewport. The displayed artifact and the cause remain unverified.
+
+**State after scan50 (latest).** The 1080p control averaged 7.918 fps
+(126.30 ms, p95 132.21 ms) in the matched 120–170 s recurring view. With
+`VICTORY_PORT_DESCRIPTORS=1`, all six descriptor hooks applied. That trial
+averaged 8.083 fps (123.72 ms, p95 127.94 ms) in the same view, with ten
+matched image anchors. Both rendered through the timed stop at 210 s with
+no logged removal. Median descriptor scan time fell from 7.71 to 3.23 ms
+per frame. The port also took 0.67 ms per frame for marked slots and 0.41 ms
+for fallback checks, which reported a median 284 missed view records per
+frame. A single small FPS gain and incomplete hook coverage leave the port
+opt-in. Player control remained unverified.
+
+The 720p output override changed the real swap chain to 1280x720, then the
+title exited near 40 s with `0xC0000094` in its FidelityFX jitter path.
+This was a title divide-by-zero, with neither DXGI removal code. Test the
+built-in upscaler explicitly before considering a lower-output option.
+The report is local under `D:\VIctory\reports\scan50\`.
+
+A debug-only callback classifies ID 1378 while recording an ordinary draw,
+composition draw, or depth-plane draw. A callback outside a tagged call
+is counted as unknown. Confirm registration and compare callback totals
+against the InfoQueue warnings before interpreting the attribution.
 
 Other open items:
 

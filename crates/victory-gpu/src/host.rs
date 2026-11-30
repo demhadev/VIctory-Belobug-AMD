@@ -53,6 +53,8 @@ pub(crate) struct Host {
     /// With `VICTORY_D3D12_DEBUG` set (diagnostics builds): the debug
     /// layer's messages.
     messages: Option<ID3D12InfoQueue>,
+    #[cfg(feature = "diagnostics")]
+    viewport_debug: Option<viewport_debug::Registration>,
     next_rtv: AtomicU32,
     presenter: Mutex<Option<Presenter>>,
     /// The adapter the device is on, for its memory budget
@@ -1114,6 +1116,8 @@ fn create() -> windows::core::Result<Host> {
                  and only a newer D3D12 runtime (the Agility SDK) takes them"
             );
         }
+        #[cfg(feature = "diagnostics")]
+        let viewport_debug = messages.as_ref().and_then(viewport_debug::Registration::register);
         Ok(Host {
             device,
             desktop_rdna2,
@@ -1127,6 +1131,8 @@ fn create() -> windows::core::Result<Host> {
             dsv_size,
             next_dsv: AtomicU32::new(0),
             messages,
+            #[cfg(feature = "diagnostics")]
+            viewport_debug,
             next_rtv: AtomicU32::new(0),
             presenter: Mutex::new(None),
             adapter,
@@ -1749,6 +1755,8 @@ fn record_plane_pass(
                 list.IASetPrimitiveTopology(
                     windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4),
                 );
+                #[cfg(feature = "diagnostics")]
+                let _source = viewport_debug::enter(viewport_debug::Source::DepthPlane);
                 list.DrawInstanced(3, 1, 0, 0);
             }
             crate::resource::PLANES[0].fetch_add(1, Ordering::Relaxed);
@@ -3929,6 +3937,8 @@ mod torn;
 #[cfg(feature = "diagnostics")]
 mod traffic;
 pub(crate) mod upcheck;
+#[cfg(feature = "diagnostics")]
+pub(crate) mod viewport_debug;
 #[cfg(feature = "diagnostics")]
 mod stamps;
 #[cfg(feature = "diagnostics")]
@@ -6379,6 +6389,10 @@ impl Host {
                 }
             }
             queue.ClearStoredMessages();
+        }
+        #[cfg(feature = "diagnostics")]
+        if let Some(viewport_debug) = &self.viewport_debug {
+            viewport_debug.log_counts();
         }
         first_error
     }

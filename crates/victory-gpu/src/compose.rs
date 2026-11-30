@@ -196,6 +196,8 @@ impl Composer {
                 right: width as i32,
                 bottom: height as i32,
             }]);
+            #[cfg(feature = "diagnostics")]
+            let _source = crate::host::viewport_debug::enter(crate::host::viewport_debug::Source::Compose);
             list.DrawInstanced(3, 1, 0, 0);
         }
         Ok(())
