@@ -289,7 +289,7 @@ the GPU-loss mechanism, `VICTORY_RELAY=1` can distinguish relay-exact from
 earlier relay behavior, and `VICTORY_RELAY=0` with `VICTORY_LATE_WAIT=3` can
 test the late waits separately. The current preset is the measured workaround.
 
-**State after scan48 (latest).** The plain RDNA 2 control with `all`
+**State after scan48.** The plain RDNA 2 control with `all`
 rendered through 210.36 s with no logged removal. It averaged 7.90 fps
 (126.55 ms, p95 136.15 ms) in the visually matched recurring view.
 `VICTORY_RELAY=1` logged the relay worker with `exact=false` and lost the
@@ -312,6 +312,20 @@ The focused test builds all six passes, and the game probe will check debug
 messages and pass execution on the RX 6800 XT. The connection to any visible
 glitch is unverified. Late depth-twin reads remain a separate defect to
 reproduce on a synthetic draw before changing the live render state.
+
+**State after scan49 (latest).** A plain RDNA 2 launch with the D3D12 debug
+layer active recorded the ambient `Radiance` and `Resolve` passes at 39.78
+and 40.33 s. Air remained disabled. There were zero severity 0/1 messages
+and zero IDs 646, 1419 and 538. At 180.21 s it was rendering at about 8 fps
+(132.9 ms) and had no logged GPU loss through the timed stop. The report is
+local under `D:\VIctory\reports\scan49\`.
+
+InfoQueue did report ID 1378 423 times, for a 1920x1080 viewport and scissor
+on a draw with a smallest effective target of 1280x720. Results can be
+undefined if that viewport is selected. ID 820 appeared eight times for
+clear values differing from the optimized values, a performance warning.
+Identify the offending draw and effective view sizes before changing the
+viewport. The displayed artifact and the cause remain unverified.
 
 Other open items:
 
