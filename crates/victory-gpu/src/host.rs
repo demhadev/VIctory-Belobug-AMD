@@ -9675,34 +9675,21 @@ mod present_status_tests {
 }
 
 impl Host {
-    /// Shows `texture`, which is in `state` (a host state) and stays in it,
-    /// as frame `frame` (saved if captures are on). `None` if nothing was
-    /// shown; else, in diagnostics builds, whether the frame was black.
-    #[allow(dead_code)]
-    pub(crate) fn present(&self, texture: &ID3D12Resource, state: u32, frame: u64) -> Option<bool> {
-        self.present_planes(texture, state, None, frame)
-    }
-
-    /// Shows `texture`, optionally alpha-compositing a second `overlay` plane
-    /// over it (Series S two-plane presentation), and returns them to their states.
+    /// Shows the base texture, optionally compositing a second plane over it.
+    /// The list prelude transitions both sources from their states in submission
+    /// order and tracks whichever read states the present leaves them in.
     pub(crate) fn present_planes(
         &self,
-        texture: &ID3D12Resource,
-        state: u32,
-        overlay: Option<(&ID3D12Resource, u32)>,
+        base: &std::sync::Arc<crate::resource::HostTexture>,
+        overlay: Option<&std::sync::Arc<crate::resource::HostTexture>>,
         frame: u64,
     ) -> Option<bool> {
-        // SAFETY: a live resource.
+        let texture = &base.texture;
+        // SAFETY: the source copies retain both resources.
         let desc = unsafe { texture.GetDesc() };
-        let planes = overlay.and_then(|(over, over_state)| {
-            // SAFETY: a live overlay resource.
-            let over_desc = unsafe { over.GetDesc() };
-            Some((
-                over,
-                D3D12_RESOURCE_STATES(over_state as i32),
-                crate::compose::view(&desc)?,
-                crate::compose::view(&over_desc)?,
-            ))
+        let planes = overlay.and_then(|over| {
+            let over_desc = unsafe { over.texture.GetDesc() };
+            Some((over, crate::compose::view(&desc)?, crate::compose::view(&over_desc)?))
         });
         let format = if planes.is_some() {
             DXGI_FORMAT_R8G8B8A8_UNORM
@@ -9724,7 +9711,6 @@ impl Host {
                 }
             };
         }
-        let state_u32 = state;
         let p = presenter.as_mut()?;
         if planes.is_some() && p.composer.is_none() {
             match crate::compose::Composer::new(self, format) {
@@ -9732,7 +9718,7 @@ impl Host {
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
                     drop(presenter);
-                    return self.present_planes(texture, state_u32, None, frame);
+                    return self.present_planes(base, None, frame);
                 }
             }
         }
@@ -9771,11 +9757,12 @@ impl Host {
                 Err(e) => {
                     tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
                     drop(presenter);
-                    return self.present_planes(texture, state_u32, None, frame);
+                    return self.present_planes(base, None, frame);
                 }
             }
         }
-        let state = D3D12_RESOURCE_STATES(state_u32 as i32);
+        const SHADER_RESOURCE: u32 = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0 as u32;
+        const COPY_SOURCE: u32 = D3D12_RESOURCE_STATE_COPY_SOURCE.0 as u32;
         // SAFETY: our swap chain, list and live source texture(s).
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -9805,26 +9792,22 @@ impl Host {
                 None => &p.copy,
             };
             copy.reset();
-            copy.keep(texture);
             let list = &copy.list;
-            let composed = if let Some((over, over_state, base_fmt, over_fmt)) = planes {
-                copy.keep(over);
+            let composed = if let Some((over, base_fmt, over_fmt)) = planes {
                 if let Some(composer) = p.composer.as_mut() {
-                    let mut pre = Vec::with_capacity(3);
-                    if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        pre.push(transition(texture, state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
-                    }
-                    if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        pre.push(transition(over, over_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
-                    }
-                    pre.push(transition(&back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET));
-                    list.ResourceBarrier(&pre);
+                    copy.settle(base, SHADER_RESOURCE);
+                    copy.settle(over, SHADER_RESOURCE);
+                    list.ResourceBarrier(&[transition(
+                        &back,
+                        D3D12_RESOURCE_STATE_PRESENT,
+                        D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    )]);
                     let compose_slot = slot.map_or(0, |i| i + 1);
                     if let Err(err) = composer.record(
                         self,
                         compose_slot,
                         list,
-                        [(texture, base_fmt), (over, over_fmt)],
+                        [(texture, base_fmt), (&over.texture, over_fmt)],
                         &back,
                         (width, height),
                     ) {
@@ -9832,7 +9815,7 @@ impl Host {
                         drop(back);
                         drop(presenter);
                         tracing::warn!(%err, "could not record display composite; presenting the base plane");
-                        return self.present_planes(texture, state_u32, None, frame);
+                        return self.present_planes(base, None, frame);
                     }
                     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                     if !ONCE.swap(true, Ordering::Relaxed) {
@@ -9845,19 +9828,11 @@ impl Host {
                             "display output: compositing two planes (overlay active)"
                         );
                     }
-                    let mut post = Vec::with_capacity(3);
-                    if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        post.push(transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, state));
-                    }
-                    if over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        post.push(transition(over, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, over_state));
-                    }
-                    post.push(transition(
+                    list.ResourceBarrier(&[transition(
                         &back,
                         D3D12_RESOURCE_STATE_RENDER_TARGET,
                         D3D12_RESOURCE_STATE_COPY_DEST,
-                    ));
-                    list.ResourceBarrier(&post);
+                    )]);
                     true
                 } else {
                     false
@@ -9866,16 +9841,12 @@ impl Host {
                 false
             };
             if !composed {
-                let mut pre = Vec::with_capacity(2);
-                if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
-                    pre.push(transition(texture, state, D3D12_RESOURCE_STATE_COPY_SOURCE));
-                }
-                pre.push(transition(
+                copy.settle(base, COPY_SOURCE);
+                list.ResourceBarrier(&[transition(
                     &back,
                     D3D12_RESOURCE_STATE_PRESENT,
                     D3D12_RESOURCE_STATE_COPY_DEST,
-                ));
-                list.ResourceBarrier(&pre);
+                )]);
                 list.CopyResource(&back, texture);
             }
             #[cfg(feature = "diagnostics")]
@@ -9914,24 +9885,11 @@ impl Host {
             p.panel.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
-            if composed {
-                list.ResourceBarrier(&[transition(
-                    &back,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                    D3D12_RESOURCE_STATE_PRESENT,
-                )]);
-            } else {
-                let mut post = Vec::with_capacity(2);
-                if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
-                    post.push(transition(texture, D3D12_RESOURCE_STATE_COPY_SOURCE, state));
-                }
-                post.push(transition(
-                    &back,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                    D3D12_RESOURCE_STATE_PRESENT,
-                ));
-                list.ResourceBarrier(&post);
-            }
+            list.ResourceBarrier(&[transition(
+                &back,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_PRESENT,
+            )]);
             copy.close();
             let flown = match slot {
                 Some(i) => {
@@ -9955,7 +9913,10 @@ impl Host {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
             #[cfg(feature = "diagnostics")]
-            crate::replay::record::present(texture, state);
+            crate::replay::record::present(
+                texture,
+                D3D12_RESOURCE_STATES(legal_for(base.flags(), if composed { SHADER_RESOURCE } else { COPY_SOURCE }) as i32),
+            );
             let mut showing = crate::timeline::span("the host's Present");
             let status = p.swap_chain.Present(0, DXGI_PRESENT(0));
             showing.next("the frame meter");

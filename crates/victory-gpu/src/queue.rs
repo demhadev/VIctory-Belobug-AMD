@@ -982,7 +982,6 @@ extern "system" fn present(
     }
     #[cfg(windows)]
     if behind::on() && !this.is_null() {
-        const COPY_SOURCE: u32 = 0x800;
         let base_res = if planes > 0
             // SAFETY: the title passes `planes` plane descriptions.
             && let Some(plane) = unsafe { plane_parameters.as_ref() }
@@ -994,29 +993,14 @@ extern "system" fn present(
         } else {
             None
         };
-        let take_copy = |resource: This| {
-            crate::resource::host_copy(resource).map(|copy| {
-                let state = crate::resource::host_transition(resource, COPY_SOURCE).map_or(COPY_SOURCE, |(_, before)| before);
-                crate::resource::host_transition(resource, state);
-                // (Lists not translated yet leave it in no state yet: the
-                // one it is in when its turn in the line comes.)
-                let state = if crate::list::thin::wanted() { u32::MAX } else { state };
-                (resource as usize, copy, state)
-            })
-        };
-        let texture = base_res.and_then(take_copy);
+        let texture = base_res.and_then(crate::resource::host_copy);
         let overlay = (planes > 1 && !plane_parameters.is_null() && planes_seen(planes, plane_parameters))
             .then(|| overlay_resource(plane_parameters))
             .flatten()
             .filter(|&over_res| base_res != Some(over_res))
-            .and_then(take_copy);
-        let resource = texture.as_ref().map_or(0, |t| t.0);
-        behind::present(
-            this,
-            texture.map(|(_, copy, state)| (copy, state)),
-            overlay.map(|(_, copy, state)| (copy, state)),
-            Shown { frame, resource },
-        );
+            .and_then(crate::resource::host_copy);
+        let resource = if texture.is_some() { base_res.map_or(0, |res| res as usize) } else { 0 };
+        behind::present(this, texture, overlay, Shown { frame, resource });
         called.end();
         #[cfg(feature = "diagnostics")]
         frame_ends();
@@ -1030,34 +1014,14 @@ extern "system" fn present(
         && !plane.resources.is_null()
         // SAFETY: the plane lists `count` resources.
         && let resource = unsafe { *plane.resources }
-        && let Some(texture) = crate::resource::host_resource(resource)
-        && let Some(host) = crate::host::host()
+        && let Some(texture) = crate::resource::host_copy(resource)
     {
-        const COPY_SOURCE: u32 = 0x800;
-        let state = crate::resource::host_transition(resource, COPY_SOURCE)
-            .map_or(COPY_SOURCE, |(_, before)| before);
         let overlay = (planes > 1 && planes_seen(planes, plane_parameters))
             .then(|| overlay_resource(plane_parameters))
             .flatten()
             .filter(|&over_res| over_res != resource)
-            .and_then(|over_res| {
-                crate::resource::host_resource(over_res).map(|over_tex| {
-                    let over_state = crate::resource::host_transition(over_res, COPY_SOURCE)
-                        .map_or(COPY_SOURCE, |(_, before)| before);
-                    (over_res, over_tex, over_state)
-                })
-            });
-        show_planes(
-            texture,
-            state,
-            overlay.as_ref().map(|(_, tex, st)| (*tex, *st)),
-            Shown { frame, resource: resource as usize },
-        );
-        crate::resource::host_transition(resource, state);
-        if let Some((over_res, _, over_state)) = overlay {
-            crate::resource::host_transition(over_res, over_state);
-        }
-        let _ = host;
+            .and_then(crate::resource::host_copy);
+        show_planes(&texture, overlay.as_ref(), Shown { frame, resource: resource as usize });
     }
     #[cfg(not(windows))]
     let _ = (planes, plane_parameters);
@@ -1102,15 +1066,16 @@ struct Shown {
 /// Shows `texture` (with optional `overlay` plane blended over it) in our window.
 #[cfg(windows)]
 fn show_planes(
-    texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
-    state: u32,
-    overlay: Option<(&windows::Win32::Graphics::Direct3D12::ID3D12Resource, u32)>,
+    texture: &std::sync::Arc<crate::resource::HostTexture>,
+    overlay: Option<&std::sync::Arc<crate::resource::HostTexture>>,
     what: Shown,
 ) {
     let Some(host) = crate::host::host() else {
         return;
     };
-    let shown = host.present_planes(texture, state, overlay, what.frame);
+    #[cfg(feature = "diagnostics")]
+    let state = texture.state.load(Ordering::Relaxed);
+    let shown = host.present_planes(texture, overlay, what.frame);
     #[cfg(feature = "diagnostics")]
     blinks(what.frame, what.resource as This, state, shown);
     #[cfg(not(feature = "diagnostics"))]

@@ -3740,6 +3740,50 @@ impl State {
         out
     }
 
+    /// Sample the bound views for title draws that synchronously report ID 1378.
+    #[cfg(feature = "diagnostics")]
+    fn log_viewport_warning(&self, vertices: u32) {
+        let Some((targets, depth)) = &self.host_targets else { return };
+        static RECORDED: AtomicU64 = AtomicU64::new(0);
+        if RECORDED.fetch_add(1, Ordering::Relaxed) >= 12 {
+            return;
+        }
+        let describe = |(host, (resource, words)): &TargetKey, depth: bool| {
+            let mip = match (words[0] != 0, depth, words[2]) {
+                (true, true, 1..=4) => words[4],
+                (true, false, 2..=5 | 8) => words[3],
+                _ => 0,
+            };
+            let resource = (*host != 0)
+                .then(|| crate::resource::host_made(*resource as This))
+                .flatten()
+                .filter(|r| r.as_raw() as usize == *host);
+            let raw = resource.map(|r| {
+                // SAFETY: this is the draw's live, bound texture.
+                let d = unsafe { r.GetDesc() };
+                let extent = (
+                    d.Width.checked_shr(mip).unwrap_or(0).max(1),
+                    d.Height.checked_shr(mip).unwrap_or(0).max(1),
+                );
+                (extent, d.Width, d.Height, d.Format.0, d.MipLevels, d.SampleDesc.Count)
+            });
+            // The saved description key has one explicit flag followed by its
+            // view format, dimension and union fields. Omit the addresses.
+            (raw, mip, *words)
+        };
+        let targets: Vec<_> = targets.iter().map(|target| describe(target, false)).collect();
+        let depth = depth.as_ref().map(|depth| describe(depth, true));
+        let pipeline = crate::pipeline::host_pipeline(self.pipeline as This);
+        let shaders: Vec<_> = pipeline.as_ref().into_iter().flat_map(|p| {
+            p.stages.iter().map(|stage| stage.shader.hash.to_string())
+        }).collect();
+        tracing::info!(
+            frame = crate::queue::presented() + 1, vertices, ?shaders,
+            viewports = ?self.viewports, scissors = ?self.scissors, ?targets, ?depth,
+            "D3D12 viewport warning draw (ID 1378)"
+        );
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -3765,13 +3809,21 @@ impl State {
             };
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("draw {count}x{instances}"), false));
+            #[cfg(feature = "diagnostics")]
+            let source = crate::host::viewport_debug::enter(crate::host::viewport_debug::Source::Ordinary);
             // SAFETY: an open list with everything set.
             unsafe {
-                #[cfg(feature = "diagnostics")]
-                let _source = crate::host::viewport_debug::enter(crate::host::viewport_debug::Source::Ordinary);
                 list.list
                     .DrawInstanced(count, instances, from, first_instance)
             };
+            #[cfg(feature = "diagnostics")]
+            {
+                let warned = source.as_ref().is_some_and(|tag| tag.warned());
+                drop(source);
+                if warned {
+                    self.log_viewport_warning(count);
+                }
+            }
             self.drew(list, crate::pipeline::host_pipeline(self.pipeline as This));
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }

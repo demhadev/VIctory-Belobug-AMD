@@ -327,7 +327,7 @@ clear values differing from the optimized values, a performance warning.
 Identify the offending draw and effective view sizes before changing the
 viewport. The displayed artifact and the cause remain unverified.
 
-**State after scan50 (latest).** The 1080p control averaged 7.918 fps
+**State after scan50.** The 1080p control averaged 7.918 fps
 (126.30 ms, p95 132.21 ms) in the matched 120–170 s recurring view. With
 `VICTORY_PORT_DESCRIPTORS=1`, all six descriptor hooks applied. That trial
 averaged 8.083 fps (123.72 ms, p95 127.94 ms) in the same view, with ten
@@ -348,6 +348,34 @@ A debug-only callback classifies ID 1378 while recording an ordinary draw,
 composition draw, or depth-plane draw. A callback outside a tagged call
 is counted as unknown. Confirm registration and compare callback totals
 against the InfoQueue warnings before interpreting the attribution.
+
+**State after scans51–52 (latest).** All 427 scan51 ID 1378 messages matched
+callbacks from ordinary title `DrawInstanced` calls. The compositor,
+depth-plane pass and unknown bucket each had zero. The title held past 180 s
+without a removal in that debug run. The first several matching draws are
+now logged with bounded view metadata so the exact bad binding can be studied.
+
+`VICTORY_OUTPUT=1280x720` with `VICTORY_UPSCALER=6` applied both output
+patches and the title's own upscaler, opened a 720p swap chain, and rendered
+through 210 s without removal or the FidelityFX exception. It averaged
+9.947 fps (100.53 ms, p95 107.75 ms) against 7.918 fps (126.30 ms, p95
+132.21 ms) in the 1080p reference's recurring view. Ten local image anchors
+matched after normalization. The FPS gain is about 26% for that view at lower
+output resolution. Player control and an overall frame-rate gain remain
+unverified. Keep 1080p as the default and use both overrides for the 720p trial.
+
+With relay still off, the explicit late-wait stages 1 and 2 lost the GPU at
+45.52 and 42.72 s with `0x887A0005` and `0x887A0007`. The failure can occur
+with the stage-1 path, without stage-2 merging or stage-3 free present.
+Leave late waits off by default. Reports for both scans are local.
+
+Present now retains the actual base and overlay texture objects and leaves
+source-state transitions to its list prelude under the submission lock. The
+old path could publish a temporary copy-source state and restore a stale
+state across another list's submission. The back-buffer barriers are still
+recorded explicitly. A debug control and an explicit late-wait test are
+needed to check this change on the RX 6800 XT. The race is a candidate for
+incorrect barriers and is not established as the cause of the device loss.
 
 Other open items:
 

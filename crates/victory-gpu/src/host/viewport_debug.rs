@@ -18,14 +18,20 @@ pub(crate) enum Source {
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 thread_local! {
-    static SOURCE: Cell<Source> = const { Cell::new(Source::Unknown) };
+    static DRAW: Cell<(Source, bool)> = const { Cell::new((Source::Unknown, false)) };
 }
 
-pub(crate) struct Tag(Source);
+pub(crate) struct Tag((Source, bool));
+
+impl Tag {
+    pub(crate) fn warned(&self) -> bool {
+        DRAW.try_with(|draw| draw.get().1).unwrap_or(false)
+    }
+}
 
 impl Drop for Tag {
     fn drop(&mut self) {
-        let _ = SOURCE.try_with(|slot| slot.set(self.0));
+        let _ = DRAW.try_with(|draw| draw.set(self.0));
     }
 }
 
@@ -33,7 +39,7 @@ pub(crate) fn enter(source: Source) -> Option<Tag> {
     if !ACTIVE.load(Relaxed) {
         return None;
     }
-    SOURCE.try_with(|slot| Tag(slot.replace(source))).ok()
+    DRAW.try_with(|draw| Tag(draw.replace((source, false)))).ok()
 }
 
 unsafe extern "system" fn callback(
@@ -45,7 +51,11 @@ unsafe extern "system" fn callback(
 ) {
     if id == D3D12_MESSAGE_ID_DRAW_POTENTIALLY_OUTSIDE_OF_VALID_RENDER_AREA {
         // The runtime may call on another thread or after the draw returned.
-        let source = SOURCE.try_with(Cell::get).unwrap_or(Source::Unknown);
+        let source = DRAW.try_with(|draw| {
+            let (source, _) = draw.get();
+            draw.set((source, true));
+            source
+        }).unwrap_or(Source::Unknown);
         COUNTS[source as usize].fetch_add(1, Relaxed);
     }
 }
