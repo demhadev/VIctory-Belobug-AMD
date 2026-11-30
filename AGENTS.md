@@ -229,7 +229,7 @@ An explicit `-More` value overrides the preset. The explicit `-Safe` switch
 keeps its previous defaults so it can reproduce the controls. The run log
 shows the chosen ordinary-launch preset at INFO level.
 
-**State after scan44 (latest).** Two plain Series S `play.ps1` launches with
+**State after scan44.** Two plain Series S `play.ps1` launches with
 `VICTORY_KEYS=8:Enter` and INFO logging selected the RX 6800 XT and the
 `desktop-rdna2` preset without `-Safe` or an override to a GPU pass. No DXGI
 removal appeared in either log. At 180.19 and 180.24 s, the runs were rendering
@@ -242,6 +242,52 @@ unverified. Local report: `D:\VIctory\reports\scan44\REPORT.md`.
 The preset passed the two repeat checks. The exact failing GPU operation
 remains unknown. Next compare title / all / spread affinity on the warm
 cache and inspect the placement census alongside process memory.
+
+**State after scans45–46.** Each affinity mode rendered for six minutes
+on the RX 6800 XT with the ordinary RDNA 2 launcher profile and no logged
+device loss. A repeat with `all` reached the timed close at 720.27 s without
+a logged removal. It rendered a recurring view through about 630 s, then
+the image changed substantially around 635 s. Player control was unverified
+through the end of scan46.
+
+The opening cutscene at title age 41–61 s was matched by window pictures
+in `title` and `all`. Successful presents averaged 5.986 fps (167.07 ms,
+p95 209.77 ms) and 5.960 fps (167.77 ms, p95 209.53 ms), respectively.
+Four logged `title` CPU masks failed. All seven logged masks worked in
+`all` and `spread`. The first `spread` run and the `all` repeat showed a
+different rendering path, so matching the opening shots requires picture
+evidence. In their visually matched 120–170 s segment, `spread` and `all`
+averaged 5.971 fps (167.47 ms) and 5.689 fps (175.78 ms), respectively.
+The gameplay phase of that segment was unverified. There is one observation
+per mode on each path. Affinity stayed at its previous default in code.
+
+`warm --used` found an empty opt-in pipeline book. The runs loaded the existing
+D3D12 library. In the matched opening runs, snapshots recorded over 2,100
+pipelines loaded versus 2–5 made around the measurement. Later scenes added
+pipelines, and the fixed run order let later modes inherit the library.
+
+Around 152 s, the census counted 18,968–19,182 MiB of title backing and a
+separate 376–442 MiB of layer copies. Process working sets were 18,192–18,629
+MiB then, with 24,177–25,245 MiB private bytes. The census adds per-resource
+rows, where overlapping ranges can count twice, a recent copy can qualify
+as filled once, and CPU reads are unobserved. Reclaiming title backing would
+need unique eligible pages, completed GPU uploads, and byte-exact restoration
+on CPU access. The existing staging-settle switch releases separate staging
+allocations. No title-backing reclaim was measured.
+
+Reports are local under `D:\VIctory\reports\scan45\` and `scan46\`.
+
+**State after scan47 (latest).** A 780 s `all` repeat rendered to its timed
+stop with no logged loss. The recurring over-the-shoulder view showed about
+8 fps and 126.1 ms per frame near the stop. Mapped camera, pause and movement
+taps gave no visible response. The input poll may have missed the taps.
+Player control remained unverified and gameplay frame times remain unmeasured.
+The report is local under `D:\VIctory\reports\scan47\`.
+
+Next, use a repeatable playable checkpoint for the gameplay comparison. For
+the GPU-loss mechanism, `VICTORY_RELAY=1` can distinguish relay-exact from
+earlier relay behavior, and `VICTORY_RELAY=0` with `VICTORY_LATE_WAIT=3` can
+test the late waits separately. The current preset is the measured workaround.
 
 Other open items:
 
