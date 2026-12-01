@@ -925,6 +925,8 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
             None => {}
         }
     }
+    #[cfg(feature = "diagnostics")]
+    crate::texture::log_staging_pins();
     tracing::error!("{text}");
     // Tests have no log: the reason goes to their output.
     #[cfg(test)]
@@ -2836,6 +2838,8 @@ type Declared = (std::sync::Arc<crate::shadow::Shadow>, Vec<(usize, usize)>);
 /// What [`Host::submit`] hands back for a submission it sent and did not
 /// wait for.
 struct Sent {
+    #[cfg(feature = "diagnostics")]
+    staging_pins: Vec<crate::texture::StagingPin>,
     /// Its number among the submissions started.
     number: u64,
     card: Option<CardPlan>,
@@ -2852,6 +2856,9 @@ struct Sent {
 /// host lists, taken from the title's (which it may reset meanwhile), and
 /// what is to be done once it has run.
 struct Flight {
+    /// Observation pins are released when the flight is retired.
+    #[cfg(feature = "diagnostics")]
+    _staging_pins: Vec<crate::texture::StagingPin>,
     number: u64,
     /// The value signalled on the host's fence behind it.
     fence: u64,
@@ -5484,6 +5491,8 @@ impl Host {
             *flying += order.len();
             *target = *submitted;
             items.push(Late::Run(Flight {
+                #[cfg(feature = "diagnostics")]
+                _staging_pins: sent.staging_pins,
                 number: sent.number,
                 fence: *target,
                 lists,
@@ -5539,6 +5548,8 @@ impl Host {
             *flying += 1;
             *target = *submitted;
             items.push(Late::Run(Flight {
+                #[cfg(feature = "diagnostics")]
+                _staging_pins: sent.staging_pins,
                 number,
                 fence: *target,
                 lists: Vec::new(),
@@ -5854,6 +5865,8 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::Submissions, 1);
         let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2 * runs.len());
+        #[cfg(feature = "diagnostics")]
+        let mut staging_pins = Vec::new();
         // Where each run's lists start in `lists`.
         let mut firsts = Vec::with_capacity(runs.len());
         // Diagnostics: where each list of `lists` starts and what it is, for
@@ -5928,6 +5941,11 @@ impl Host {
             let uploads = list.run_deferred(&mut batch, &air, |i| own.as_ref().is_some_and(|own| own.takes(list, i)));
             firsts.push(lists.len());
             if let Some(prelude) = list.prelude(&uploads) {
+                // Observe these reads before the next list can detile again.
+                #[cfg(feature = "diagnostics")]
+                if crate::texture::staging_overlap_enabled() {
+                    staging_pins.extend(uploads.iter().filter_map(|(upload, _)| upload.staging.pin_prelude()));
+                }
                 #[cfg(feature = "diagnostics")]
                 marks.push((lists.len(), crate::copystat::Timed::Prelude));
                 lists.push(Some(prelude));
@@ -6055,6 +6073,8 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::copystat::submission_ends(lock);
             let sent = Sent {
+                #[cfg(feature = "diagnostics")]
+                staging_pins,
                 number: this_submission,
                 card,
                 back,
@@ -6142,6 +6162,8 @@ impl Host {
             }
             let _ = (_i, started);
         }
+        #[cfg(feature = "diagnostics")]
+        drop(staging_pins);
         let _ = &firsts;
         FINISHED.store(this_submission, Ordering::Release);
         bury(this_submission);

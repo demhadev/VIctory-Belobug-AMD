@@ -485,7 +485,7 @@ zero severity 0/1 messages. It still reported 495 ID 1378 warnings and
 showed a 1920x1080 color view with a 1280x720 depth view. The report
 is local under `D:\VIctory\reports\scan58\`.
 
-**State after scan59 (latest).** With stage-1 late waits and the
+**State after scan59.** With stage-1 late waits and the
 D3D12 debug layer, the first DXGI error occurred at 62.942 s. The log
 had no severity 0/1 D3D12 messages before it. Seven ID 834 kernel-memory
 errors were drained after the first removal and ID 234 reported that
@@ -503,6 +503,35 @@ within one submission. Its occurrence in the failing runs remains
 unverified. The next check is to count those writes and use the result
 to test a backing that stays immutable while the copy can read it.
 The report is local under `D:\VIctory\reports\scan59\`.
+
+**State after scan60.** The diagnostic switch
+`VICTORY_STAGING_OVERLAP=1` counted detiles while recorded main-queue
+texture uploads still named the same staging object. With the stage-1,
+two-list cap, the first DXGI error was at 51.836 s. The fatal sample
+counted 46,422 recorded uploads and zero tracked detiles. The last
+periodic sample before that error counted 45,702 and zero. With the
+ordinary launcher defaults, the run reached 180.402 s without loss
+and counted 118,042 and zero. The observed reproduction leaves other
+late-wait paths as the priority. The probe remains opt-in.
+
+Rechecking scan57 found 33 frame summaries with dropped work. All 33
+matched intentionally disabled ray-tracing builder dispatches within
+rounding. That guard preempts host pipeline lookup. The viewport and
+depth-target mismatch remains a separate rendering issue. The report
+is local under `D:\VIctory\reports\scan60\`.
+
+**State after scan61 (latest).** With stage-1 late waits and the
+two-list cap, `VICTORY_CARD_STEPS=0` reproduced the loss at 78.233 and
+51.387 s. Both logs confirmed the two-list cap and active late
+submissions. Relay off already suppressed elected GPU card steps,
+with zero card-step fills or copies reported in the earlier control.
+This switch changes list upload allocation from mapped custom
+buffers to standard upload buffers under the tested path. Both trials
+still reported empty DRED breadcrumbs. Audit the one-sided buffer
+shadows the GPU can be reading while later preparations refresh
+them. The source documents `VICTORY_CARD_ALL=1` for separate GPU
+backing and has a synthetic buffer-order test. The report is local
+under `D:\VIctory\reports\scan61\`.
 
 Other open items:
 

@@ -19,6 +19,8 @@ pub(crate) mod ahead;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "diagnostics")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -42,6 +44,9 @@ pub(crate) struct Staging {
     /// Back in the pool with the last list that names it.
     _piece: Option<crate::pool::StagingPiece>,
     data: *mut u8,
+    /// Observation-only pins from main-queue preludes, independent of staging ownership.
+    #[cfg(feature = "diagnostics")]
+    prelude_pins: Option<Arc<AtomicU64>>,
     footprints: Vec<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>,
     rows: Vec<u32>,
     layout: victory_formats::texture::Layout,
@@ -469,6 +474,39 @@ fn with_title<R>(memory: *const u8, size: usize, f: impl FnOnce(&[u8]) -> R) -> 
         crate::host::copy_mapped(read.as_mut_ptr(), memory, size, false);
         f(read)
     })
+}
+
+/// A main-queue prelude may still read this staging. The observation pin
+/// does not hold a staging object alive or affect when its bytes are reused.
+#[cfg(feature = "diagnostics")]
+pub(crate) struct StagingPin(Arc<AtomicU64>);
+
+#[cfg(feature = "diagnostics")]
+impl Drop for StagingPin {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(feature = "diagnostics")]
+static PRELUDE_PINS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "diagnostics")]
+static PINNED_DETILES: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn staging_overlap_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| crate::switch::on("VICTORY_STAGING_OVERLAP"))
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn log_staging_pins() {
+    if !staging_overlap_enabled() {
+        return;
+    }
+    let prelude_pins = PRELUDE_PINS.load(Ordering::Relaxed);
+    let pinned_detiles = PINNED_DETILES.load(Ordering::Relaxed);
+    tracing::info!(prelude_pins, pinned_detiles, "texture staging main-queue prelude pins since start");
 }
 
 /// Staging buffers alive (also those only a list still holds) and their
@@ -1656,6 +1694,15 @@ impl Staging {
         crate::texstore::keep(self.shape, &self.layout, tiled, parts);
     }
 
+    /// Observe a recorded prelude until the submission's queue wait or landing.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn pin_prelude(&self) -> Option<StagingPin> {
+        let pins = self.prelude_pins.as_ref()?;
+        pins.fetch_add(1, Ordering::AcqRel);
+        PRELUDE_PINS.fetch_add(1, Ordering::Relaxed);
+        Some(StagingPin(pins.clone()))
+    }
+
     /// Detiles `tiled` (the texture's memory) into the staging buffer.
     fn detile(&self, tiled: &[u8]) {
         self.dirty.store(true, std::sync::atomic::Ordering::Release);
@@ -1683,6 +1730,16 @@ impl Staging {
                 desc = ?self.layout.desc,
                 "a sampled texture's memory is all zero (not streamed yet, or a failed BCPack read)"
             );
+        }
+        #[cfg(feature = "diagnostics")]
+        if let Some(pins) = &self.prelude_pins {
+            let prelude_pins = pins.load(Ordering::Acquire);
+            if prelude_pins != 0 {
+                let observation = PINNED_DETILES.fetch_add(1, Ordering::Relaxed) + 1;
+                if observation <= 8 {
+                    tracing::info!(observation, prelude_pins, "detiling texture staging pinned by a main-queue prelude");
+                }
+            }
         }
         for (i, (footprint, &rows)) in self.footprints.iter().zip(&self.rows).enumerate() {
             let (mip, slice) = self.part(i);
@@ -2102,6 +2159,8 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         base,
         _piece: piece,
         data,
+        #[cfg(feature = "diagnostics")]
+        prelude_pins: staging_overlap_enabled().then(|| Arc::new(AtomicU64::new(0))),
         footprints,
         rows,
         layout,
