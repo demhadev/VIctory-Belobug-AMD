@@ -520,7 +520,7 @@ rounding. That guard preempts host pipeline lookup. The viewport and
 depth-target mismatch remains a separate rendering issue. The report
 is local under `D:\VIctory\reports\scan60\`.
 
-**State after scan61 (latest).** With stage-1 late waits and the
+**State after scan61.** With stage-1 late waits and the
 two-list cap, `VICTORY_CARD_STEPS=0` reproduced the loss at 78.233 and
 51.387 s. Both logs confirmed the two-list cap and active late
 submissions. Relay off already suppressed elected GPU card steps,
@@ -533,13 +533,48 @@ them. The source documents `VICTORY_CARD_ALL=1` for separate GPU
 backing and has a synthetic buffer-order test. The report is local
 under `D:\VIctory\reports\scan61\`.
 
+**State after scan62.** The existing synthetic buffer-order test
+used stage-1 late waits and its required relay and copy-queue settings.
+With shared backing, 12 of 18 reads took the last submission's bytes
+instead of their own. With `VICTORY_CARD_ALL=1`, all 18 reads were
+correct. This confirms the ordering defect and the effect of separate
+backing in the fixture.
+
+In the game, with relay still off and the stage-1 two-list cap, the
+first trial with separate backing reached 180.188 s and averaged
+9.396 fps against the 8.380 fps synchronous control across ten
+matched anchors. The repeat lost the device at 68.614 s with empty
+DRED breadcrumbs. The repeat's last periodic memory sample was
+around 63.65 s. Up to that sample, private and resident memory,
+commit headroom, and local GPU headroom were similar across both
+trials. The setting keeps the synthetic check correct, while the
+game's two-list path still loses the device. Keep the synchronous
+profile. The report is local under `D:\VIctory\reports\scan62\`.
+
+**State after scan63.** On the stable synchronous configuration,
+`VICTORY_CARD_ALL=1` reached 180.279 s without loss and averaged
+8.428 fps across ten matched anchors versus 8.380 fps for the
+control. Median private memory in the same window rose from
+24,955 to 25,355 decimal MB. There was no material frame-rate gain.
+The report is local under `D:\VIctory\reports\scan63\`.
+
+**State after scans64–65 (latest).** Both five-second memory trials
+ran separately on the stable 1080p profile, reached 180 s and
+matched ten anchors against scan57. `VICTORY_LIST_POOL_IDLE_S=5`
+released zero lists in its log and averaged 8.352 fps.
+`VICTORY_STAGING_SETTLE_S=5` averaged 8.367 fps. By the last census,
+11 textures had settled and its cumulative staging-release counter
+showed 5 MiB after truncation. These switches cover layer-owned
+allocations. The larger title-memory reclaim remains unverified.
+Both switches remain opt-in. Reports are local under
+`D:\VIctory\reports\scan64\` and `D:\VIctory\reports\scan65\`.
+
 Other open items:
 
 - The COPY_DEST state bug (step 1 above). Card-side "title buffer … on the card" buffers are bound as root SRVs in the same ExecuteCommandLists batch that copied into them (debug layer id 538). See `shadow.rs` ~5372 and `host/card_steps.rs`.
 - After the game plays: performance on the RX 6800 XT.
   - Compare `VICTORY_TITLE_AFFINITY` = title / all / spread.
   - The census says about 11 GB of title memory is used only by the card after its first fill. Giving that back and guarding it is the big RAM saving.
-  - Also try `VICTORY_STAGING_SETTLE_S` and `VICTORY_LIST_POOL_IDLE_S`.
 
 ## Roles: Sol (orchestrator) and Terra (workers)
 
