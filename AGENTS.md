@@ -426,7 +426,7 @@ both DXGI codes at 74.97 s, 6.43 s after the first heavy sample. The startup
 delay explains much of the longer process time. The helper is unnecessary
 to reproduce the issue. Reports are local under `D:\VIctory\reports\scan55\`.
 
-**State after scan56 (latest).** Stage-3 late waits with forced Present
+**State after scan56.** Stage-3 late waits with forced Present
 queue draining disabled still logged both DXGI codes at 43.43 s. The
 failure followed the first heavy sample by 2.24 s. Forced drains and the
 card-awake helper are both unnecessary to reproduce the late-wait loss.
@@ -452,6 +452,28 @@ memmove touches the tag, index or generation bytes. The synthetic partial
 and crossing-copy regression and four existing port tests passed. Tag
 removals and unhooked writes still rely on the existing fallback. The extent
 of the benefit in the game needs measurement before a default change.
+
+**State after scan57 (latest).** A plain 1080p run selected the desktop
+RDNA 2 profile, 1,024 KiB copy threshold and 2,048 MiB cap from a 15,569 MiB
+local budget. It rendered to the 210 s stop with no logged removal. All ten
+recurring anchors matched scan56, averaging 8.380 fps (119.33 ms,
+p95 125.18 ms).
+
+The 720p debug run reached 180 s and exercised the new immutable depth-view
+path. It logged 27 positive depth-plane summaries and zero severity 0/1
+messages, DXGI removals or FidelityFX exceptions. The 549 viewport warnings
+were all ordinary title draws. The sampled 720p draw wrote to a 1280x720
+color view and a mip-0 853x480 depth view under a 1280x720 viewport and
+scissor. The smaller output preserves the same mismatch pattern.
+
+The opt-in descriptor port also reached 210 s without loss, and its 8.352
+fps (119.73 ms) was effectively tied with the plain 1080p run in ten matched
+anchors. Base descriptor scanning fell from 7.38 to 3.10 ms per frame, with
+0.68 ms for marks and 0.40 ms for fallback. All 198 port intervals still
+reported zero copy-hook marks, with a matched median 273.78 fallback-missed
+views per frame. The synthetic test covers the corrected partial-copy
+behavior, which this game run did not exercise. Keep the port opt-in.
+The report is local under `D:\VIctory\reports\scan57\`.
 
 Other open items:
 
