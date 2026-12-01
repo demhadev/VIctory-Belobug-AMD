@@ -453,7 +453,7 @@ and crossing-copy regression and four existing port tests passed. Tag
 removals and unhooked writes still rely on the existing fallback. The extent
 of the benefit in the game needs measurement before a default change.
 
-**State after scan57 (latest).** A plain 1080p run selected the desktop
+**State after scan57.** A plain 1080p run selected the desktop
 RDNA 2 profile, 1,024 KiB copy threshold and 2,048 MiB cap from a 15,569 MiB
 local budget. It rendered to the 210 s stop with no logged removal. All ten
 recurring anchors matched scan56, averaging 8.380 fps (119.33 ms,
@@ -474,6 +474,35 @@ reported zero copy-hook marks, with a matched median 273.78 fallback-missed
 views per frame. The synthetic test covers the corrected partial-copy
 behavior, which this game run did not exercise. Keep the port opt-in.
 The report is local under `D:\VIctory\reports\scan57\`.
+
+**State after scan58.** Setting VICTORY_UPSCALER=6 at 1080p Series S
+gave 9.227 and 8.611 fps in two 210 s runs with zero logged removal.
+Both matched ten anchors against the scan57 default's 8.380 fps in
+the 120–170 s recurring view. The gain varied from 2.8% to 10.1% and
+the repeat's p95 was slightly slower than the default. Keep 1080p
+upscaler selection unchanged. A separate debug run reached 180 s with
+zero severity 0/1 messages. It still reported 495 ID 1378 warnings and
+showed a 1920x1080 color view with a 1280x720 depth view. The report
+is local under `D:\VIctory\reports\scan58\`.
+
+**State after scan59 (latest).** With stage-1 late waits and the
+D3D12 debug layer, the first DXGI error occurred at 62.942 s. The log
+had no severity 0/1 D3D12 messages before it. Seven ID 834 kernel-memory
+errors were drained after the first removal and ID 234 reported that
+the reporting context was idle when the hang occurred. Breadcrumbs
+were empty. The warning timing leaves the cause open.
+
+A one-list cap rendered to 210.742 s with no logged loss. It averaged
+7.044 fps in ten matched anchors against the 8.380 fps synchronous
+control. A two-list cap reproduced loss at 72.239 and 61.139 s. Caps
+are tested after submitting and one submission can contain multiple
+lists. These results support investigating overlap. Keep the normal
+RDNA 2 profile. The source audit found shared mapped texture staging
+can be rewritten while an earlier prelude still names it, including
+within one submission. Its occurrence in the failing runs remains
+unverified. The next check is to count those writes and use the result
+to test a backing that stays immutable while the copy can read it.
+The report is local under `D:\VIctory\reports\scan59\`.
 
 Other open items:
 
