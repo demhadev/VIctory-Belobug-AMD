@@ -95,7 +95,7 @@ a minimap or shadow mesh draw; with every loop cut at 64 it ran 90 frames...
 once shaders stop reading data that is not there yet"). In scan27 frames went
 from 41 ms to 260 ms and 1,175 ms (634, then 4,032 draws) just before the loss.
 
-Root cause to fix: shaders read buffer data that hasn't reached the card yet,
+Hypothesis after scan27: shaders read buffer data that hasn't reached the card yet,
 so loops get garbage counts and run until the GPU times out.
 
 1. **Done in `host/place.rs`.** The title's buffer copies are done in place
@@ -377,7 +377,7 @@ recorded explicitly. A debug control and an explicit late-wait test are
 needed to check this change on the RX 6800 XT. The race is a candidate for
 incorrect barriers and is not established as the cause of the device loss.
 
-**State after scans53–54 (latest).** The queue-order Present fix rendered
+**State after scans53–54.** The queue-order Present fix rendered
 through 180 s with the D3D12 debug layer and actual two-plane composition.
 There were zero severity 0/1 messages, zero 538, 646 and 1419, and no DXGI
 removal. The patched late-wait stages 1 and 3 still lost the GPU at 45.90 and
@@ -399,6 +399,59 @@ tested title upscaler when Series S output is explicitly set to 1280x720
 and neither an upscaler override nor PC FSR is requested. The 1080p default
 remains. Player control and 30 fps rendering remain unverified.
 Reports are local under `D:\VIctory\reports\scan53\` and `scan54\`.
+
+**State after scan55.** The plain 720p Series S request applied both output
+patches and automatically selected the title upscaler. It rendered through
+210.10 s with no device loss or FidelityFX exception. The matched 120–170 s
+view averaged 10.056 fps (99.44 ms, p95 105.77 ms). This repeated scan54's
+explicit-upscaler result, and was about 25% faster than its 1080p control.
+
+The 1080p debug run confirmed the viewport mismatch involves a real depth
+write. All twelve sampled ordinary draws used six vertices, a 1920x1080
+viewport, scissor and color view, and a 1280x720 depth view. The pipeline
+had depth enabled with all writes, an ALWAYS comparison, and stencil off.
+Dropping the DSV would alter the draw's depth output. There were 432 ID 1378
+messages and zero severity 0/1 messages. The game reached the timed stop
+with no device loss.
+
+Lowering the card-buffer threshold to 1 MiB gave 8.388 fps (119.21 ms,
+p95 125.48 ms) in the same 1080p view, compared with scan54's 8.057 fps.
+Median copy-back fell from 32.20 to 30.05 ms and card fetches increased
+from 55.6 to 64.8 MB per frame. The card-copy footprint rose from 694 to
+757 MiB. The first test held to the timed stop. The small gain still needed
+the reverse-order repeat in scan56.
+
+Stage-1 late waits with the card-awake helper disabled still reproduced
+both DXGI codes at 74.97 s, 6.43 s after the first heavy sample. The startup
+delay explains much of the longer process time. The helper is unnecessary
+to reproduce the issue. Reports are local under `D:\VIctory\reports\scan55\`.
+
+**State after scan56 (latest).** Stage-3 late waits with forced Present
+queue draining disabled still logged both DXGI codes at 43.43 s. The
+failure followed the first heavy sample by 2.24 s. Forced drains and the
+card-awake helper are both unnecessary to reproduce the late-wait loss.
+
+The reverse-order 1080p pair matched all ten 120–170 s anchors. The 1 MiB
+trial averaged 8.250 fps (121.21 ms) and the fresh 4 MiB control 7.993 fps
+(125.10 ms). Both held to 210 s with no logged loss. Median copy-back was
+30.35 vs 32.45 ms. The copy footprint rose by 63 MiB, and card fetches rose
+from 55.35 to 64.6 MB per frame. The first trial's pipeline additions carried
+over to the control. With the repeat matching the direction and measured
+memory usage, the ordinary desktop RDNA 2 launcher now uses 1 MiB when its
+local memory budget is at least 14 GiB. Explicit overrides and the copy cap
+take precedence as before. The report is local under `D:\VIctory\reports\scan56\`.
+
+The depth-plane pass no longer overwrites descriptors in a global rotating
+ring. Each used twin owns immutable shader-visible views until its lists
+are retired. The focused depth and stencil reconstruction tests passed.
+This fixes a view lifetime hazard. The observed early late-wait losses
+were not shown to involve a wrap of the old ring.
+
+The opt-in descriptor port now marks a still-tagged view when memcpy or
+memmove touches the tag, index or generation bytes. The synthetic partial
+and crossing-copy regression and four existing port tests passed. Tag
+removals and unhooked writes still rely on the existing fallback. The extent
+of the benefit in the game needs measurement before a default change.
 
 Other open items:
 

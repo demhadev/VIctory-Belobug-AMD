@@ -199,14 +199,19 @@ fn default_card_limits_mb(local_vram_budget: Option<u64>) -> (u64, u64) {
 
 /// Resolve `(min_bytes, max_bytes)` from the adapter's local VRAM budget and
 /// optional explicit MiB overrides from `VICTORY_CARD_BUFFERS_MIN_MB` /
-/// `VICTORY_CARD_BUFFERS_MB`.
+/// `VICTORY_CARD_BUFFERS_MB`. The desktop RDNA 2 launcher preset can place
+/// smaller buffers while leaving the same cap on total copy bytes.
 fn resolve_card_limits(
     local_vram_budget: Option<u64>,
+    rdna2_launcher: bool,
     min_mb_override: Option<u64>,
     max_mb_override: Option<u64>,
 ) -> (u64, u64) {
     const MIB: u64 = 1 << 20;
-    let (default_min_mb, default_max_mb) = default_card_limits_mb(local_vram_budget);
+    let (mut default_min_mb, default_max_mb) = default_card_limits_mb(local_vram_budget);
+    if rdna2_launcher && local_vram_budget.is_some_and(|bytes| bytes >= 14 << 30) {
+        default_min_mb = 1;
+    }
     let min_bytes = min_mb_override.unwrap_or(default_min_mb).saturating_mul(MIB).max(MIB);
     let max_bytes = max_mb_override.unwrap_or(default_max_mb).saturating_mul(MIB);
     (min_bytes, max_bytes)
@@ -218,14 +223,19 @@ fn resolve_card_limits(
 /// `VICTORY_CARD_BUFFERS_MIN_MB` and `VICTORY_CARD_BUFFERS_MB`.
 /// Defaults scale with the adapter's local VRAM budget (16 MiB / 512 MiB on
 /// `<= 12 GiB` budgets, 4 MiB / 2048 MiB on 16 GB cards, 1 MiB / up to 8192 MiB
-/// on `>= 20 GiB` budgets), and explicit env vars always override.
+/// on `>= 20 GiB` budgets). The ordinary desktop RDNA 2 launcher uses
+/// a 1 MiB minimum when the local budget is at least 14 GiB. Explicit
+/// environment overrides take precedence.
 fn card_limits() -> (u64, u64) {
     static LIMITS: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
     *LIMITS.get_or_init(|| {
         let env_mb = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok());
-        let vram_budget = crate::host::host().and_then(|h| h.video_memory()).map(|[budget, ..]| budget);
+        let host = crate::host::host();
+        let vram_budget = host.and_then(|h| h.video_memory()).map(|[budget, ..]| budget);
+        let rdna2_launcher = crate::switch::auto_play_profile() && host.is_some_and(|h| h.desktop_rdna2);
         let (mut min_bytes, max_bytes) = resolve_card_limits(
             vram_budget,
+            rdna2_launcher,
             env_mb("VICTORY_CARD_BUFFERS_MIN_MB"),
             env_mb("VICTORY_CARD_BUFFERS_MB"),
         );
@@ -5881,10 +5891,15 @@ mod window_tests {
         assert_eq!(default_card_limits_mb(Some(48 * GIB)), (1, 8192));
 
         // Explicit env overrides always win, clamp min to >= 1 MiB, and saturate on overflow.
-        assert_eq!(resolve_card_limits(Some(32 * GIB), Some(8), Some(4096)), (8 * MIB, 4096 * MIB));
-        assert_eq!(resolve_card_limits(Some(12 * GIB), Some(0), Some(1024)), (MIB, 1024 * MIB));
-        assert_eq!(resolve_card_limits(None, Some(u64::MAX), Some(u64::MAX)), (u64::MAX, u64::MAX));
-        assert_eq!(resolve_card_limits(None, None, None), (16 * MIB, 512 * MIB));
+        assert_eq!(resolve_card_limits(Some(32 * GIB), false, Some(8), Some(4096)), (8 * MIB, 4096 * MIB));
+        assert_eq!(resolve_card_limits(Some(12 * GIB), false, Some(0), Some(1024)), (MIB, 1024 * MIB));
+        assert_eq!(resolve_card_limits(None, false, Some(u64::MAX), Some(u64::MAX)), (u64::MAX, u64::MAX));
+        assert_eq!(resolve_card_limits(None, false, None, None), (16 * MIB, 512 * MIB));
+        assert_eq!(resolve_card_limits(None, true, None, None), (16 * MIB, 512 * MIB));
+        assert_eq!(resolve_card_limits(Some(13 * GIB), true, None, None), (4 * MIB, 2048 * MIB));
+        assert_eq!(resolve_card_limits(Some(14 * GIB), true, None, None), (MIB, 2048 * MIB));
+        assert_eq!(resolve_card_limits(Some(14 * GIB), false, None, None), (4 * MIB, 2048 * MIB));
+        assert_eq!(resolve_card_limits(Some(15 * GIB), true, Some(8), Some(1024)), (8 * MIB, 1024 * MIB));
     }
 
     /// An ask that may take any window takes the longest that holds all of

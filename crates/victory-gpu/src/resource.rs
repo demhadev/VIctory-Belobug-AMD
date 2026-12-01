@@ -374,6 +374,8 @@ pub(crate) struct Twin {
     /// the bits of a 24-bit depth plane, so the two are not copied: a pass
     /// draws the twin into the plane.
     pub(crate) plane: Option<std::sync::Arc<HostTexture>>,
+    /// Immutable shader-visible SRVs for the depth-plane pass, made on first use.
+    pub(crate) plane_views: std::sync::OnceLock<Option<crate::host::PlaneViews>>,
 }
 
 #[cfg(windows)]
@@ -591,6 +593,7 @@ fn twin_texture(
         behind: std::sync::atomic::AtomicU32::new(0),
         through,
         plane,
+        plane_views: std::sync::OnceLock::new(),
     }))
 }
 

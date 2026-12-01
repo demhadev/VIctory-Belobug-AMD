@@ -1490,22 +1490,13 @@ float plane(float4 p : SV_Position) : SV_Depth {
 }
 "#;
 
-/// Views of twins the pass reads, in a heap of ours used as a ring.
-/// shortcut: a view must last until its list has run; with one or two
-/// passes a frame the ring is far from coming round.
-const PLANE_VIEWS: u32 = 256;
-
-/// What the pass draws with: the heap of its views of twins, and per kind
-/// of twin (16-bit steps or floats) and depth format the root signature
-/// and pipeline, made when first needed (`None`: the host refused).
+/// The pass's root signatures and pipelines by twin kind and depth format
+/// (`None`: the host refused).
 struct PlanePass {
-    views: ID3D12DescriptorHeap,
-    cpu: usize,
-    gpu: u64,
-    step: u32,
-    next: AtomicU32,
     made: Mutex<Vec<(bool, i32, Option<PlanePipeline>)>>,
 }
+
+static PLANE_PASS: PlanePass = PlanePass { made: Mutex::new(Vec::new()) };
 
 /// The pass's root signature and pipeline for one kind of twin and one
 /// depth format.
@@ -1516,33 +1507,64 @@ unsafe impl Send for PlanePass {}
 // SAFETY: as above.
 unsafe impl Sync for PlanePass {}
 
-fn plane_pass() -> Option<&'static PlanePass> {
-    static PASS: OnceLock<Option<PlanePass>> = OnceLock::new();
-    PASS.get_or_init(|| {
-        let host = host()?;
+/// One immutable shader-visible SRV per subresource of a depth-plane twin.
+/// The twin keeps the heap and texture alive in every list that uses them.
+pub(crate) struct PlaneViews {
+    heap: ID3D12DescriptorHeap,
+    gpu: u64,
+    step: u32,
+}
+
+impl PlaneViews {
+    fn make(
+        device: &ID3D12Device,
+        plane: &ID3D12Resource,
+        desc: &D3D12_RESOURCE_DESC,
+    ) -> windows::core::Result<Self> {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        // SAFETY: plain heap creation and queries.
+        let mips = u32::from(desc.MipLevels);
+        let slices = u32::from(desc.DepthOrArraySize);
+        let format = DXGI_FORMAT(if desc.Format.0 == 53 { 57 } else { 41 });
+        // SAFETY: the live twin has these mips and slices. The heap is
+        // private until all its descriptors are initialized.
         unsafe {
-            let views: ID3D12DescriptorHeap = host
-                .device
-                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
-                    Type: kind,
-                    NumDescriptors: PLANE_VIEWS,
-                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-                    NodeMask: 0,
-                })
-                .ok()?;
-            Some(PlanePass {
-                cpu: views.GetCPUDescriptorHandleForHeapStart().ptr,
-                gpu: views.GetGPUDescriptorHandleForHeapStart().ptr,
-                step: host.device.GetDescriptorHandleIncrementSize(kind),
-                views,
-                next: AtomicU32::new(0),
-                made: Mutex::default(),
+            let heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: kind,
+                NumDescriptors: mips * slices,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })?;
+            let start = heap.GetCPUDescriptorHandleForHeapStart().ptr;
+            let step = device.GetDescriptorHandleIncrementSize(kind);
+            for slice in 0..slices {
+                for mip in 0..mips {
+                    let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                        Format: format,
+                        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                            Texture2DArray: D3D12_TEX2D_ARRAY_SRV {
+                                MostDetailedMip: mip,
+                                MipLevels: 1,
+                                FirstArraySlice: slice,
+                                ArraySize: 1,
+                                ..Default::default()
+                            },
+                        },
+                    };
+                    let cpu = D3D12_CPU_DESCRIPTOR_HANDLE {
+                        ptr: start + (slice * mips + mip) as usize * step as usize,
+                    };
+                    device.CreateShaderResourceView(plane, Some(&view), cpu);
+                }
+            }
+            Ok(Self {
+                gpu: heap.GetGPUDescriptorHandleForHeapStart().ptr,
+                heap,
+                step,
             })
         }
-    })
-    .as_ref()
+    }
 }
 
 /// Compiles function `entry` of `source` for `target` with the system's
@@ -1672,42 +1694,50 @@ impl PlanePass {
 fn record_plane_pass(
     list: &ID3D12GraphicsCommandList,
     depth: &ID3D12Resource,
-    plane: &ID3D12Resource,
+    twin: &crate::resource::Twin,
 ) {
-    let (Some(host), Some(pass)) = (host(), plane_pass()) else {
+    let (Some(host), Some(plane)) = (host(), &twin.plane) else {
         return;
     };
     // SAFETY: live resources.
-    let (of, twin) = unsafe { (depth.GetDesc(), plane.GetDesc()) };
+    let (of, plane_desc) = unsafe { (depth.GetDesc(), plane.texture.GetDesc()) };
     // An R16 typeless twin (53) holds steps, read as R16_UINT (57); an R32
     // typeless one floats, read as R32_FLOAT (41). The depth view names
     // the depth-stencil format of the texture's family (44: 45, 19: 20).
-    let steps = twin.Format.0 == 53;
+    let steps = plane_desc.Format.0 == 53;
     let format = DXGI_FORMAT(match of.Format.0 {
         44 => 45,
         19 => 20,
         typed => typed,
     });
-    let Some((root, pipeline)) = pass.pipeline(steps, format) else {
+    let Some((root, pipeline)) = PLANE_PASS.pipeline(steps, format) else {
         return;
     };
+    let views = twin.plane_views.get_or_init(|| {
+        if (of.Width, of.Height, of.MipLevels, of.DepthOrArraySize)
+            != (plane_desc.Width, plane_desc.Height, plane_desc.MipLevels, plane_desc.DepthOrArraySize)
+        {
+            tracing::warn!("the depth plane and its twin have different extents");
+            return None;
+        }
+        PlaneViews::make(&host.device, &plane.texture, &plane_desc)
+            .inspect_err(|error| tracing::warn!(%error, "no shader-visible views for a depth-plane twin"))
+            .ok()
+    });
+    let Some(views) = views else { return };
+    // SAFETY: an open list; the pipeline cache and the list's twin record
+    // keep the pipeline, heap and source texture alive.
+    unsafe {
+        list.SetDescriptorHeaps(&[Some(views.heap.clone())]);
+        list.SetGraphicsRootSignature(&root);
+        list.SetPipelineState(&pipeline);
+        list.IASetPrimitiveTopology(
+            windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4),
+        );
+    }
+    let mips = u32::from(of.MipLevels);
     for slice in 0..u32::from(of.DepthOrArraySize) {
-        for mip in 0..u32::from(of.MipLevels) {
-            let slot = pass.next.fetch_add(1, Ordering::Relaxed) % PLANE_VIEWS;
-            let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
-                Format: DXGI_FORMAT(if steps { 57 } else { 41 }),
-                ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
-                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                    Texture2DArray: D3D12_TEX2D_ARRAY_SRV {
-                        MostDetailedMip: mip,
-                        MipLevels: 1,
-                        FirstArraySlice: slice,
-                        ArraySize: 1,
-                        ..Default::default()
-                    },
-                },
-            };
+        for mip in 0..mips {
             let target = D3D12_DEPTH_STENCIL_VIEW_DESC {
                 Format: format,
                 ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2DARRAY,
@@ -1722,20 +1752,11 @@ fn record_plane_pass(
             };
             let target = host.dsv(depth, Some(&target));
             let (width, height) = ((of.Width >> mip).max(1) as u32, (of.Height >> mip).max(1));
-            let cpu = D3D12_CPU_DESCRIPTOR_HANDLE {
-                ptr: pass.cpu + (slot * pass.step) as usize,
-            };
             let gpu = D3D12_GPU_DESCRIPTOR_HANDLE {
-                ptr: pass.gpu + u64::from(slot * pass.step),
+                ptr: views.gpu + u64::from(slice * mips + mip) * u64::from(views.step),
             };
-            // SAFETY: an open list; a slot of our heap; live resources and
-            // objects (the pass's own live as long as the process).
+            // SAFETY: an open list, live resources and an initialized SRV.
             unsafe {
-                host.device
-                    .CreateShaderResourceView(plane, Some(&view), cpu);
-                list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
-                list.SetGraphicsRootSignature(&root);
-                list.SetPipelineState(&pipeline);
                 list.SetGraphicsRootDescriptorTable(0, gpu);
                 list.OMSetRenderTargets(0, None, false, Some(&target));
                 list.RSSetViewports(&[D3D12_VIEWPORT {
@@ -1752,9 +1773,6 @@ fn record_plane_pass(
                     right: width as i32,
                     bottom: height as i32,
                 }]);
-                list.IASetPrimitiveTopology(
-                    windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4),
-                );
                 #[cfg(feature = "diagnostics")]
                 let _source = viewport_debug::enter(viewport_debug::Source::DepthPlane);
                 list.DrawInstanced(3, 1, 0, 0);
@@ -6846,7 +6864,7 @@ impl HostList {
         let Some(plane) = &twin.plane else { return };
         self.settle(depth, DEPTH_WRITE);
         self.settle(plane, PIXEL_SHADER_RESOURCE);
-        record_plane_pass(&self.list, &depth.texture, &plane.texture);
+        record_plane_pass(&self.list, &depth.texture, twin);
         self.settle(plane, UNORDERED_ACCESS);
     }
 

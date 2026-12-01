@@ -487,37 +487,58 @@ unsafe fn copied(to: *mut u8, from: *const u8, n: usize, real: usize) -> *mut u8
     // SAFETY: by the caller.
     let out = unsafe { real(to, from, n) };
     let len = MARKS.len.load(Acquire);
-    if len != 0 && n >= 4 {
-        let start = MARKS.start.load(Relaxed);
-        let (lo, hi) = ((to as u64).max(start), (to as u64 + n as u64).min(start + len));
-        if lo < hi {
-            COPIES[0].fetch_add(1, Relaxed);
-            // Each slot whose first word now lies in the copy and is a view's.
-            let mut slot = (lo - start).div_ceil(32);
-            let mut marked = 0;
-            while start + slot * 32 + 4 <= hi {
-                let at = start + slot * 32;
-                // SAFETY: just written by the copy, inside the heap.
-                if unsafe { (at as *const u32).read_unaligned() } == crate::descriptor::VIEW_TAG {
-                    mark_slot(slot as usize);
-                    marked += 1;
-                }
-                slot += 1;
+    if n == 0 || len == 0 {
+        return out;
+    }
+    let start = MARKS.start.load(Relaxed);
+    let to = to as u64;
+    let end = to.saturating_add(n as u64);
+    if end <= start || to >= start.saturating_add(len) {
+        return out;
+    }
+
+    // Read the current heap and its matching mark maps together.
+    let adopted = ADOPTED.read().unwrap_or_else(|e| e.into_inner());
+    let Some(heap) = adopted.as_ref() else { return out };
+    const STRIDE: u64 = 32;
+    const HEADER: u64 = size_of::<[u32; 3]>() as u64;
+    let Some(heap_end) = heap.start.checked_add(heap.count as u64 * STRIDE) else { return out };
+    let (lo, hi) = (to.max(heap.start), end.min(heap_end));
+    if lo >= hi {
+        return out;
+    }
+    COPIES[0].fetch_add(1, Relaxed);
+
+    // The tag, index and generation make up the header. The rest of each
+    // slot is the allocator's data, and a changed untagged slot is left to
+    // the fallback just as before.
+    let first_byte = lo - heap.start;
+    let first = first_byte / STRIDE + u64::from(first_byte % STRIDE >= HEADER);
+    let last = (hi - heap.start - 1) / STRIDE;
+    let mut marked = 0;
+    for slot in first..=last {
+        let at = heap.start + slot * STRIDE;
+        let tag = if lo <= at && at + 4 <= hi {
+            // SAFETY: just written by the copy, inside the heap.
+            unsafe { (at as *const u32).read_unaligned() }
+        } else {
+            // An index, generation, or partial tag can be written without
+            // touching every tag byte. A separate page might be unreadable.
+            let mut bytes = [0; 4];
+            if !crate::host::read_into(at as *const u8, &mut bytes) {
+                continue;
             }
-            COPIES[1].fetch_add(marked, Relaxed);
+            u32::from_le_bytes(bytes)
+        };
+        if tag == crate::descriptor::VIEW_TAG {
+            let slot = slot as usize;
+            heap.slots[slot].store(1, Release);
+            heap.chunks[slot / CHUNK].store(1, Release);
+            marked += 1;
         }
     }
+    COPIES[1].fetch_add(marked, Relaxed);
     out
-}
-
-/// Marks slot `slot` of the marked heap (in it: checked by the caller).
-#[inline]
-fn mark_slot(slot: usize) {
-    // SAFETY: the maps are leaked, as long as the length says.
-    unsafe {
-        (*MARKS.slots.load(Relaxed).add(slot)).store(1, Release);
-        (*MARKS.chunks.load(Relaxed).add(slot / CHUNK)).store(1, Release);
-    }
 }
 
 /// Our own calls' marks since the last line.
@@ -630,6 +651,51 @@ mod tests {
         mark(start + 5 * 32);
         assert!(take(start).is_none());
         assert_eq!(MARKS.len.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn copied_marks_only_overlapping_tagged_headers() {
+        unsafe extern "system-unwind" fn mock_copy(to: *mut u8, from: *const u8, n: usize) -> *mut u8 {
+            // SAFETY: the test passes valid buffers for every copy.
+            unsafe { std::ptr::copy(from, to, n) };
+            to
+        }
+
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // One extra byte on either side for copies crossing a heap edge.
+        let mut memory = [0u8; 66];
+        let base = memory.as_mut_ptr();
+        let start = base.wrapping_add(1) as u64;
+        assert!(adopt_now(start, 2));
+        let put = |offset, bytes: &[u8]| {
+            let to = base.wrapping_add(offset);
+            // SAFETY: all test ranges lie in `memory`; the source stays alive.
+            unsafe { copied(to, bytes.as_ptr(), bytes.len(), mock_copy as *const () as usize) };
+            take(start).unwrap()
+        };
+        let tag = crate::descriptor::VIEW_TAG.to_le_bytes();
+
+        // A partial tag counts once its resulting value is valid.
+        assert_eq!(put(1, &tag[..3]), []);
+        assert_eq!(put(4, &tag[3..]), [(0, 1)]);
+        assert_eq!(put(33, &tag), [(1, 1)]);
+        assert_eq!(put(5, &42u32.to_le_bytes()), [(0, 1)]);
+        assert_eq!(put(12, &[1]), [(0, 1)]);
+        assert_eq!(put(13, &[1, 2, 3, 4]), []);
+
+        // Last generation byte of slot 0 through the first tag byte of 1.
+        let mut crossing = [0; 22];
+        crossing[0] = 2;
+        crossing[21] = tag[0];
+        assert_eq!(put(12, &crossing), [(0, 2)]);
+        assert_eq!(put(0, &[0, tag[0]]), [(0, 1)]);
+        assert_eq!(put(65, &[1]), []);
+
+        // Invalidation and later allocator writes remain for the fallback.
+        assert_eq!(put(3, &[0]), []);
+        assert_eq!(put(5, &[9]), []);
+        assert_eq!(put(3, &tag[2..3]), [(0, 1)]);
+        let_go(start);
     }
 
     #[test]
