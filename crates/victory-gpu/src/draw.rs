@@ -1555,11 +1555,8 @@ impl State {
         }
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them, with both a view heap and a sampler heap bound.
-        // (`VICTORY_FALLBACK_HEAPS=1`, codec-d/cool_fox 641835a4: a host
-        // heap of one slot for one the title did not set; else only those it
-        // set, as before.)
-        let fallback = crate::host::fallback_heaps();
-        if (fallback && !self.host_heaps_set) || self.host_heaps != self.heaps {
+        // A host heap of one slot fills in for one the title did not set.
+        if !self.host_heaps_set || self.host_heaps != self.heaps {
             let mut view_heap: Option<ID3D12DescriptorHeap> = None;
             let mut sampler_heap: Option<ID3D12DescriptorHeap> = None;
             for &h in &self.heaps {
@@ -1575,25 +1572,20 @@ impl State {
                     }
                 }
             }
-            if fallback && view_heap.is_none() {
+            if view_heap.is_none() {
                 view_heap = crate::host::host().and_then(|h| h.fallback_view_heap().cloned());
             }
-            if fallback && sampler_heap.is_none() {
+            if sampler_heap.is_none() {
                 sampler_heap = crate::host::host().and_then(|h| h.fallback_sampler_heap().cloned());
             }
-            let mut heaps: Vec<Option<ID3D12DescriptorHeap>> = Vec::with_capacity(2);
-            if let Some(h) = view_heap {
-                list.keep(&h);
-                heaps.push(Some(h));
-            }
-            if let Some(h) = sampler_heap {
-                list.keep(&h);
-                heaps.push(Some(h));
-            }
-            if !heaps.is_empty() {
-                // SAFETY: an open list and shader-visible heaps.
-                unsafe { l.SetDescriptorHeaps(&heaps) };
-            }
+            let (Some(view_heap), Some(sampler_heap)) = (view_heap, sampler_heap) else {
+                once!("a draw or dispatch without both host descriptor heaps is dropped");
+                return false;
+            };
+            list.keep(&view_heap);
+            list.keep(&sampler_heap);
+            // SAFETY: an open list and shader-visible heaps.
+            unsafe { l.SetDescriptorHeaps(&[Some(view_heap), Some(sampler_heap)]) };
             self.host_heaps = self.heaps;
             self.host_heaps_set = true;
             self.host_roots = [0; 2];
@@ -2888,7 +2880,7 @@ impl State {
     /// The stand-in for the indirect light after a dispatch of `p`
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
-        use crate::ambient::{AIR, DEPTH, LIGHT, RADIANCE, Role, Views};
+        use crate::ambient::{AIR, DEPTH, Input, LIGHT, RADIANCE, Role, Views};
         let Some(t) = p.stages.first().map(|s| s.translated()) else {
             return false;
         };
@@ -2898,28 +2890,33 @@ impl State {
             Role::Radiance => RADIANCE,
             Role::Air => AIR,
         };
-        let image = entry(ResourceType::Uav, at);
-        let depth = match role {
-            Role::Resolve => entry(ResourceType::Srv, DEPTH),
-            Role::Radiance | Role::Air => image,
-        };
-        let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
+        let Some((of, image)) = entry(ResourceType::Uav, at) else {
             once!(?role, "no stand-in for the indirect light: other tables");
             return false;
         };
         // (R32_UINT holding R9G9B9E5; R11G11B10_FLOAT.)
         let format = if role == Role::Resolve { 42 } else { 26 };
         let volume = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-        if of.Format.0 != format || (seen.Width, seen.Height) != (of.Width, of.Height) || volume != (role == Role::Air) {
+        if of.Format.0 != format || volume != (role == Role::Air) {
             once!(?role, format = of.Format.0, "no stand-in for the indirect light: another image");
             return false;
         }
-        crate::ambient::after(list, role, &Views {
-            image,
-            depth,
-            size: [of.Width as u32, of.Height],
-            slices: u32::from(of.DepthOrArraySize),
-        })
+        let input = match role {
+            Role::Resolve => {
+                let Some((seen, depth)) = entry(ResourceType::Srv, DEPTH) else {
+                    once!(?role, "no stand-in for the indirect light: other tables");
+                    return false;
+                };
+                if (seen.Width, seen.Height) != (of.Width, of.Height) {
+                    once!(?role, format = of.Format.0, "no stand-in for the indirect light: another image");
+                    return false;
+                }
+                Input::Resolve { depth }
+            }
+            Role::Radiance => Input::Radiance,
+            Role::Air => Input::Air { slices: u32::from(of.DepthOrArraySize) },
+        };
+        crate::ambient::after(list, &Views { image, size: [of.Width as u32, of.Height], input })
     }
 
     /// The view a shader of the bound pipeline reads through a table, at
@@ -2940,8 +2937,9 @@ impl State {
         let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(slot)) else {
             return None;
         };
-        let resource = match crate::descriptor::view(table + u64::from(offset) * 4)? {
-            View::Shader(r, _) | View::Unordered(r, ..) => r,
+        let view = crate::descriptor::view(table + u64::from(offset) * 4)?;
+        let resource = match (kind, view) {
+            (ResourceType::Srv, View::Shader(r, _)) | (ResourceType::Uav, View::Unordered(r, ..)) => r,
             _ => return None,
         };
         let start = match self.ambient_tables.iter().find(|m| m.0 == slot) {
@@ -3742,6 +3740,51 @@ impl State {
         out
     }
 
+    /// Sample the bound views for title draws that synchronously report ID 1378.
+    #[cfg(feature = "diagnostics")]
+    fn log_viewport_warning(&self, vertices: u32) {
+        let Some((targets, depth)) = &self.host_targets else { return };
+        static RECORDED: AtomicU64 = AtomicU64::new(0);
+        if RECORDED.fetch_add(1, Ordering::Relaxed) >= 12 {
+            return;
+        }
+        let describe = |(host, (resource, words)): &TargetKey, depth: bool| {
+            let mip = match (words[0] != 0, depth, words[2]) {
+                (true, true, 1..=4) => words[4],
+                (true, false, 2..=5 | 8) => words[3],
+                _ => 0,
+            };
+            let resource = (*host != 0)
+                .then(|| crate::resource::host_made(*resource as This))
+                .flatten()
+                .filter(|r| r.as_raw() as usize == *host);
+            let raw = resource.map(|r| {
+                // SAFETY: this is the draw's live, bound texture.
+                let d = unsafe { r.GetDesc() };
+                let extent = (
+                    d.Width.checked_shr(mip).unwrap_or(0).max(1),
+                    d.Height.checked_shr(mip).unwrap_or(0).max(1),
+                );
+                (extent, d.Width, d.Height, d.Format.0, d.MipLevels, d.SampleDesc.Count)
+            });
+            // The saved description key has one explicit flag followed by its
+            // view format, dimension and union fields. Omit the addresses.
+            (raw, mip, *words)
+        };
+        let targets: Vec<_> = targets.iter().map(|target| describe(target, false)).collect();
+        let depth = depth.as_ref().map(|depth| describe(depth, true));
+        let pipeline = crate::pipeline::host_pipeline(self.pipeline as This);
+        let shaders: Vec<_> = pipeline.as_ref().into_iter().flat_map(|p| {
+            p.stages.iter().map(|stage| stage.shader.hash.to_string())
+        }).collect();
+        tracing::info!(
+            frame = crate::queue::presented() + 1, vertices, ?shaders,
+            pipeline_state = pipeline.as_ref().map_or("", |p| p.state.as_str()),
+            viewports = ?self.viewports, scissors = ?self.scissors, ?targets, ?depth,
+            "D3D12 viewport warning draw (ID 1378)"
+        );
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -3767,11 +3810,21 @@ impl State {
             };
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("draw {count}x{instances}"), false));
+            #[cfg(feature = "diagnostics")]
+            let source = crate::host::viewport_debug::enter(crate::host::viewport_debug::Source::Ordinary);
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
                     .DrawInstanced(count, instances, from, first_instance)
             };
+            #[cfg(feature = "diagnostics")]
+            {
+                let warned = source.as_ref().is_some_and(|tag| tag.warned());
+                drop(source);
+                if warned {
+                    self.log_viewport_warning(count);
+                }
+            }
             self.drew(list, crate::pipeline::host_pipeline(self.pipeline as This));
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }

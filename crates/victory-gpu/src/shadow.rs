@@ -102,6 +102,11 @@ pub(crate) struct Shadow {
     /// and the bytes from the buffer's first byte to `start` (the heap
     /// begins on a 64 KiB line; a title buffer need not).
     place: Option<(windows::Win32::Graphics::Direct3D12::ID3D12Heap, u64)>,
+    /// For the placement census (`crate::census`): the refreshes that
+    /// copied title bytes in, those bytes, and the bytes shaders wrote that
+    /// went back to title memory, since the copy was made.
+    #[cfg(feature = "diagnostics")]
+    moved: [AtomicU64; 3],
 }
 
 /// What a copy in the card's memory ([`cards`]) has beside the buffer
@@ -194,14 +199,19 @@ fn default_card_limits_mb(local_vram_budget: Option<u64>) -> (u64, u64) {
 
 /// Resolve `(min_bytes, max_bytes)` from the adapter's local VRAM budget and
 /// optional explicit MiB overrides from `VICTORY_CARD_BUFFERS_MIN_MB` /
-/// `VICTORY_CARD_BUFFERS_MB`.
+/// `VICTORY_CARD_BUFFERS_MB`. The desktop RDNA 2 launcher preset can place
+/// smaller buffers while leaving the same cap on total copy bytes.
 fn resolve_card_limits(
     local_vram_budget: Option<u64>,
+    rdna2_launcher: bool,
     min_mb_override: Option<u64>,
     max_mb_override: Option<u64>,
 ) -> (u64, u64) {
     const MIB: u64 = 1 << 20;
-    let (default_min_mb, default_max_mb) = default_card_limits_mb(local_vram_budget);
+    let (mut default_min_mb, default_max_mb) = default_card_limits_mb(local_vram_budget);
+    if rdna2_launcher && local_vram_budget.is_some_and(|bytes| bytes >= 14 << 30) {
+        default_min_mb = 1;
+    }
     let min_bytes = min_mb_override.unwrap_or(default_min_mb).saturating_mul(MIB).max(MIB);
     let max_bytes = max_mb_override.unwrap_or(default_max_mb).saturating_mul(MIB);
     (min_bytes, max_bytes)
@@ -213,14 +223,19 @@ fn resolve_card_limits(
 /// `VICTORY_CARD_BUFFERS_MIN_MB` and `VICTORY_CARD_BUFFERS_MB`.
 /// Defaults scale with the adapter's local VRAM budget (16 MiB / 512 MiB on
 /// `<= 12 GiB` budgets, 4 MiB / 2048 MiB on 16 GB cards, 1 MiB / up to 8192 MiB
-/// on `>= 20 GiB` budgets), and explicit env vars always override.
+/// on `>= 20 GiB` budgets). The ordinary desktop RDNA 2 launcher uses
+/// a 1 MiB minimum when the local budget is at least 14 GiB. Explicit
+/// environment overrides take precedence.
 fn card_limits() -> (u64, u64) {
     static LIMITS: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
     *LIMITS.get_or_init(|| {
         let env_mb = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok());
-        let vram_budget = crate::host::host().and_then(|h| h.video_memory()).map(|[budget, ..]| budget);
+        let host = crate::host::host();
+        let vram_budget = host.and_then(|h| h.video_memory()).map(|[budget, ..]| budget);
+        let rdna2_launcher = crate::switch::auto_play_profile() && host.is_some_and(|h| h.desktop_rdna2);
         let (mut min_bytes, max_bytes) = resolve_card_limits(
             vram_budget,
+            rdna2_launcher,
             env_mb("VICTORY_CARD_BUFFERS_MIN_MB"),
             env_mb("VICTORY_CARD_BUFFERS_MB"),
         );
@@ -942,7 +957,17 @@ pub(crate) fn relay() -> bool {
     // The crate's own tests run without it unless they ask: several of
     // them look at title memory right after a submission, which the
     // relay's landing thread may still be writing.
-    *ON.get_or_init(|| std::env::var("VICTORY_RELAY").map_or(!cfg!(test), |v| v == "1" || v == "2") && !keeps())
+    *ON.get_or_init(|| {
+        relay_setting()
+            .and_then(|value| value.into_string().ok())
+            .map_or(!cfg!(test), |value| value == "1" || value == "2")
+            && !keeps()
+    })
+}
+
+/// Preserve the raw value for the exact relay, which distinguishes unset from non-Unicode.
+pub(crate) fn relay_setting() -> Option<std::ffi::OsString> {
+    crate::switch::play_value("VICTORY_RELAY", "0", "2")
 }
 
 /// The submission being prepared (its number among those started): what
@@ -2066,7 +2091,10 @@ const KERNEL_PAGE: usize = 4096;
 /// landing was noted in are compared, 4 KiB at a time: a page that is not the
 /// same goes up whole, as before, and so does every other.
 fn land_echo() -> bool {
-    crate::toggled!("VICTORY_LAND_ECHO")
+    crate::toggled!(
+        "VICTORY_LAND_ECHO",
+        crate::switch::play_value("VICTORY_LAND_ECHO", "0", "1").is_none_or(|v| v != "0")
+    )
 }
 
 /// Since the last frame-rate line: bytes found to be a landing's alone, and
@@ -2289,7 +2317,10 @@ unsafe fn word_runs_put_avx2(title: &[u8], held: &mut [u8]) -> Vec<(usize, usize
 /// Whether the pages of [`Shadow::merge_under_writes`] are compared on several
 /// threads (`VICTORY_UNDER_WIDE=0`: on the submitting one).
 fn under_wide() -> bool {
-    crate::toggled!("VICTORY_UNDER_WIDE")
+    crate::toggled!(
+        "VICTORY_UNDER_WIDE",
+        crate::switch::play_value("VICTORY_UNDER_WIDE", "0", "1").is_none_or(|v| v != "0")
+    )
 }
 
 /// What shaders wrote goes into title memory from `at` on: `title` is what
@@ -3100,6 +3131,78 @@ pub(crate) fn memory() -> [u64; 6] {
     ]
 }
 
+/// Where a host copy of title memory lies, for the placement census
+/// (`crate::census`).
+#[cfg(feature = "diagnostics")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Lies {
+    /// No copy: a buffer placed over title memory (`crate::inplace`).
+    InPlace,
+    /// A buffer in the PC's memory the card reads over the bus.
+    PcMemory,
+    /// In the card's memory, with a CPU side in the PC's memory.
+    CardWithCpuSide,
+    /// In the card's memory, mapped by the CPU (`GPU_UPLOAD`).
+    CardMapped,
+}
+
+/// One host copy of title memory, for the placement census.
+#[cfg(feature = "diagnostics")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CopyRow {
+    pub(crate) len: u64,
+    pub(crate) window: bool,
+    pub(crate) lies: Lies,
+    /// The bytes of the CPU side (`Lies::CardWithCpuSide`).
+    pub(crate) cpu_side: u64,
+    /// Refreshes that copied title bytes in, and their bytes.
+    pub(crate) fills: u64,
+    pub(crate) bytes_in: u64,
+    /// Whether shaders were ever declared to write it, and the bytes that
+    /// went back to title memory.
+    pub(crate) shader_written: bool,
+    pub(crate) bytes_back: u64,
+}
+
+/// Every host copy of title memory alive (each once: a window may stand
+/// under several keys), for the placement census.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn census_rows() -> Vec<CopyRow> {
+    // Read under the maps' locks, holding no copy: the last hold of one let
+    // go here would free it on this thread, past `crate::host::retire`.
+    fn row(s: &Shadow) -> CopyRow {
+        let lies = if s.place.is_some() {
+            Lies::InPlace
+        } else if s.mapped {
+            Lies::CardMapped
+        } else if s.card.is_some() {
+            Lies::CardWithCpuSide
+        } else {
+            Lies::PcMemory
+        };
+        CopyRow {
+            len: s.len,
+            window: s.window,
+            lies,
+            cpu_side: s.card.as_ref().map_or(0, |c| c.size),
+            fills: s.moved[0].load(Ordering::Relaxed),
+            bytes_in: s.moved[1].load(Ordering::Relaxed),
+            shader_written: s.written.load(Ordering::Relaxed),
+            bytes_back: s.moved[2].load(Ordering::Relaxed),
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut rows: Vec<CopyRow> = buffers_read()
+        .values()
+        .filter_map(|e| e.shadow.as_deref())
+        .filter(|s| seen.insert(std::ptr::from_ref(*s) as usize))
+        .map(row)
+        .collect();
+    let loose = LOOSE.write().unwrap_or_else(|e| e.into_inner());
+    rows.extend(loose.values().filter(|s| seen.insert(Arc::as_ptr(s) as usize)).map(|s| row(s)));
+    rows
+}
+
 // SAFETY: D3D12 resources are free-threaded; `data` is a persistent mapping
 // written only on the submitting thread.
 unsafe impl Send for Shadow {}
@@ -3220,6 +3323,8 @@ impl Shadow {
             changes_only: Default::default(),
             mapped: false,
             place: None,
+            #[cfg(feature = "diagnostics")]
+            moved: Default::default(),
         }
     }
 
@@ -3380,6 +3485,13 @@ impl Shadow {
     /// [`Shadow::copy_back`]; `found`, if given, is the pieces of the range
     /// that differ from the snapshot, found beforehand ([`find_all`]).
     pub(crate) fn copy_back_with(&self, address: usize, len: usize, found: Option<Vec<(usize, usize)>>) -> usize {
+        let bytes = self.copy_back_inner(address, len, found);
+        #[cfg(feature = "diagnostics")]
+        self.moved[2].fetch_add(bytes as u64, Ordering::Relaxed);
+        bytes
+    }
+
+    fn copy_back_inner(&self, address: usize, len: usize, found: Option<Vec<(usize, usize)>>) -> usize {
         if self.place.is_some() {
             return 0;
         }
@@ -3958,6 +4070,16 @@ impl Shadow {
     /// since it was last copied (all of it if the memory is not
     /// write-watched). Returns the bytes copied.
     pub(crate) fn update(&self, address: usize, len: usize) -> usize {
+        let bytes = self.update_inner(address, len);
+        #[cfg(feature = "diagnostics")]
+        if bytes > 0 {
+            self.moved[0].fetch_add(1, Ordering::Relaxed);
+            self.moved[1].fetch_add(bytes as u64, Ordering::Relaxed);
+        }
+        bytes
+    }
+
+    fn update_inner(&self, address: usize, len: usize) -> usize {
         // In place: the card reads title memory itself.
         if self.place.is_some() {
             return 0;
@@ -5769,10 +5891,15 @@ mod window_tests {
         assert_eq!(default_card_limits_mb(Some(48 * GIB)), (1, 8192));
 
         // Explicit env overrides always win, clamp min to >= 1 MiB, and saturate on overflow.
-        assert_eq!(resolve_card_limits(Some(32 * GIB), Some(8), Some(4096)), (8 * MIB, 4096 * MIB));
-        assert_eq!(resolve_card_limits(Some(12 * GIB), Some(0), Some(1024)), (MIB, 1024 * MIB));
-        assert_eq!(resolve_card_limits(None, Some(u64::MAX), Some(u64::MAX)), (u64::MAX, u64::MAX));
-        assert_eq!(resolve_card_limits(None, None, None), (16 * MIB, 512 * MIB));
+        assert_eq!(resolve_card_limits(Some(32 * GIB), false, Some(8), Some(4096)), (8 * MIB, 4096 * MIB));
+        assert_eq!(resolve_card_limits(Some(12 * GIB), false, Some(0), Some(1024)), (MIB, 1024 * MIB));
+        assert_eq!(resolve_card_limits(None, false, Some(u64::MAX), Some(u64::MAX)), (u64::MAX, u64::MAX));
+        assert_eq!(resolve_card_limits(None, false, None, None), (16 * MIB, 512 * MIB));
+        assert_eq!(resolve_card_limits(None, true, None, None), (16 * MIB, 512 * MIB));
+        assert_eq!(resolve_card_limits(Some(13 * GIB), true, None, None), (4 * MIB, 2048 * MIB));
+        assert_eq!(resolve_card_limits(Some(14 * GIB), true, None, None), (MIB, 2048 * MIB));
+        assert_eq!(resolve_card_limits(Some(14 * GIB), false, None, None), (4 * MIB, 2048 * MIB));
+        assert_eq!(resolve_card_limits(Some(15 * GIB), true, Some(8), Some(1024)), (8 * MIB, 1024 * MIB));
     }
 
     /// An ask that may take any window takes the longest that holds all of

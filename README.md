@@ -105,6 +105,11 @@ built with that feature, request DRED with
 `scripts\play.ps1 -Safe` leaves out the newest, faster ways; try it first when
 something is wrong. `-RayTracing` turns the title's ray-traced indirect light on.
 
+On Series S, `-More @{ VICTORY_OUTPUT='1280x720' }` selects lower output
+resolution and uses the title's upscaler by default. The Series S FidelityFX
+path divided by zero at that size in testing. An explicit upscaler choice in
+`-More` takes precedence.
+
 For PC FSR 4.1.2, set `[paths].fidelityfx_dir` in `victory.toml` or
 `VICTORY_FIDELITYFX_DIR` to the folder containing AMD's signed
 `amd_fidelityfx_upscaler_dx12.dll`. Use the DirectX 12 upscaler in

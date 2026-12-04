@@ -15,6 +15,24 @@ pub(crate) fn on(name: &str) -> bool {
     value_is_on(std::env::var_os(name).as_deref())
 }
 
+/// `play.ps1` enables adapter-specific defaults for its ordinary launch.
+#[cfg(windows)]
+pub(crate) fn auto_play_profile() -> bool {
+    std::env::var_os("VICTORY_PLAY_PROFILE").is_some_and(|v| v == "auto")
+}
+
+/// The explicitly set value, or the launcher default for the selected adapter.
+/// A direct run or an explicit `-Safe` launch keeps the caller's unset behavior.
+#[cfg(windows)]
+pub(crate) fn play_value(name: &str, rdna2: &str, standard: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).or_else(|| {
+        auto_play_profile().then(|| {
+            let desktop_rdna2 = crate::host::host().is_some_and(|host| host.desktop_rdna2);
+            if desktop_rdna2 { rdna2.into() } else { standard.into() }
+        })
+    })
+}
+
 /// A switch that is on unless its variable is `0`, read once; with
 /// `VICTORY_AB` naming it (diagnostics builds, `crate::ab`), on and off while
 /// the title runs.
@@ -23,12 +41,15 @@ pub(crate) fn on(name: &str) -> bool {
 #[doc(hidden)]
 macro_rules! toggled {
     ($name:literal) => {{
+        $crate::toggled!($name, std::env::var_os($name).is_none_or(|v| v != "0"))
+    }};
+    ($name:literal, $enabled:expr) => {{
         #[cfg(feature = "diagnostics")]
         {
             static BIT: std::sync::OnceLock<Result<bool, u32>> = std::sync::OnceLock::new();
             match BIT.get_or_init(|| match $crate::ab::bit($name) {
                 Some(bit) => Err(bit),
-                None => Ok(std::env::var_os($name).is_none_or(|v| v != "0")),
+                None => Ok($enabled),
             }) {
                 Ok(on) => *on,
                 Err(bit) => $crate::ab::on(*bit),
@@ -37,7 +58,7 @@ macro_rules! toggled {
         #[cfg(not(feature = "diagnostics"))]
         {
             static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            *ON.get_or_init(|| std::env::var_os($name).is_none_or(|v| v != "0"))
+            *ON.get_or_init(|| $enabled)
         }
     }};
 }

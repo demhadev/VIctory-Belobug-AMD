@@ -374,6 +374,8 @@ pub(crate) struct Twin {
     /// the bits of a 24-bit depth plane, so the two are not copied: a pass
     /// draws the twin into the plane.
     pub(crate) plane: Option<std::sync::Arc<HostTexture>>,
+    /// Immutable shader-visible SRVs for the depth-plane pass, made on first use.
+    pub(crate) plane_views: std::sync::OnceLock<Option<crate::host::PlaneViews>>,
 }
 
 #[cfg(windows)]
@@ -591,6 +593,7 @@ fn twin_texture(
         behind: std::sync::atomic::AtomicU32::new(0),
         through,
         plane,
+        plane_views: std::sync::OnceLock::new(),
     }))
 }
 
@@ -2353,6 +2356,65 @@ pub(crate) fn census() -> [u64; 10] {
     count
 }
 
+/// One title texture, for the placement census (`crate::census`).
+#[cfg(all(windows, feature = "diagnostics"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TextureRow {
+    /// The key its staging buffer is kept by (`crate::texture`).
+    pub(crate) at: usize,
+    /// The bytes of title memory it is.
+    pub(crate) title_bytes: u64,
+    /// Whether it has a host copy, and the card's bytes for it (twin
+    /// included; 0 for one whose levels get tiles of their own: `tiled`).
+    pub(crate) host: bool,
+    pub(crate) card_bytes: u64,
+    pub(crate) tiled: bool,
+    /// Whether the title fills it (else the host renders to or writes it),
+    /// and whether the host copied into one the title fills.
+    pub(crate) filled: bool,
+    pub(crate) host_wrote: bool,
+    pub(crate) placed: bool,
+}
+
+/// Every title texture alive, for the placement census. Holds the table's
+/// lock for the walk, as [`census`] does.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn texture_rows() -> Vec<TextureRow> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let all = textures();
+    all.iter()
+        .map(|&at| {
+            // SAFETY: as in `let_go_idle`.
+            let r = unsafe { &*(at as *const Resource) };
+            let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+            let title_bytes = footprint(&r.desc).map_or(0, |f| f.size);
+            let placed = r.host.placed.load(Relaxed);
+            match made.as_ref() {
+                Some((host, twin)) => TextureRow {
+                    at,
+                    title_bytes,
+                    host: true,
+                    card_bytes: host.bytes + twin.as_ref().map_or(0, |t| t.colour.bytes),
+                    tiled: host.tiled.is_some(),
+                    filled: host.filled,
+                    host_wrote: host.filled && crate::texture::host_wrote(at),
+                    placed,
+                },
+                None => TextureRow {
+                    at,
+                    title_bytes,
+                    host: false,
+                    card_bytes: 0,
+                    tiled: false,
+                    filled: false,
+                    host_wrote: false,
+                    placed,
+                },
+            }
+        })
+        .collect()
+}
+
 /// Host textures alive (the title's and the twins) and the bytes the host
 /// gives them, for the memory line.
 #[cfg(windows)]
@@ -2452,8 +2514,8 @@ pub(crate) fn placed_textures() -> u64 {
 
 /// Moves the host texture to `wanted` (a host texture state); the host
 /// resource and the state it leaves, if that is a change.
-#[cfg(windows)]
-pub(crate) fn host_transition(this: This, wanted: u32) -> Option<(*mut c_void, u32)> {
+#[cfg(all(windows, test))]
+fn host_transition(this: This, wanted: u32) -> Option<(*mut c_void, u32)> {
     use windows::core::Interface;
     let (host, _) = hosted(this, true)?;
     let before = host

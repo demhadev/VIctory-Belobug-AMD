@@ -223,6 +223,13 @@ unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList) {
     }
 }
 
+/// Whether a placed copy's destination goes back to the common state after
+/// it (`VICTORY_PLACED_COMMON`, on unless `0`).
+fn placed_common() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_COMMON").is_none_or(|v| v != "0"))
+}
+
 /// The host copy of `[src, src + len)` if shaders write it: what it holds at
 /// a place in a list is not what title memory holds at submission.
 fn shaders_own(src: usize, len: usize) -> Option<std::sync::Arc<Shadow>> {
@@ -280,6 +287,19 @@ impl HostList {
                 self.list.CopyBufferRegion(&to.buffer, at, from, *offset, len as u64);
             },
             (None, None) => return false,
+        }
+        // The copy left the destination in COPY_DEST (promoted from the
+        // common state), and a promoted write state lasts to the end of the
+        // submission: a draw or dispatch behind it that reads the buffer
+        // found it there, invalid for a shader resource (debug layer id 538,
+        // three "title buffer ... on the card" bound as root shader resources
+        // in the opening cutscene). Back to the common state, from which the
+        // next use promotes it again. `VICTORY_PLACED_COMMON=0`: left as it was.
+        if placed_common() {
+            // SAFETY: an open list; the buffer is live and in COPY_DEST.
+            unsafe {
+                self.list.ResourceBarrier(&[transition(&to.buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]);
+            }
         }
         unsafe { wait_for_all(host, &self.list) };
         STATS[0].fetch_add(1, Ordering::Relaxed);
